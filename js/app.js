@@ -90,6 +90,7 @@ function parseManualUrlLines(raw) {
 // --- Auth State Subscription ---
 authService.subscribe(async (state) => {
   currentAuth = state;
+  ui.isAdmin = Boolean(state.isAdmin);
   setupWarningBanner.hidden = !state.rulesSetupNeeded;
 
   if (state.status === 'loading') {
@@ -728,7 +729,11 @@ document.getElementById('btn-load-demo').addEventListener('click', async () => {
     ui.showLoading('Erzeuge Demo-Stems (120 BPM)…', 1, 1);
     const ctx = await engine.ensureContext();
     const demo = generateDemoStems(ctx);
-    engine.loadTracks(demo.tracks, { title: demo.title, manifestUrl: null });
+    engine.loadTracks(demo.tracks, {
+      title: demo.title,
+      manifestUrl: null,
+      defaultMarkers: demo.markers
+    });
     ui.showToast('Demo-Stems geladen');
   } catch (err) {
     ui.showError(err.message || 'Demo-Stems konnten nicht erzeugt werden.');
@@ -771,6 +776,69 @@ document.getElementById('btn-loop-toggle').addEventListener('click', () => {
 
 document.getElementById('btn-loop-clear').addEventListener('click', () => {
   if (isApproved()) engine.clearLoop();
+});
+
+// --- Song Structure Markers & Section Looping ---
+const markerPresetSelect = document.getElementById('marker-preset-select');
+const markerCustomInput = document.getElementById('marker-custom-input');
+
+markerPresetSelect.addEventListener('change', () => {
+  const isCustom = markerPresetSelect.value === '__custom__';
+  markerCustomInput.hidden = !isCustom;
+  if (isCustom) markerCustomInput.focus();
+});
+
+function addCurrentMarkerFromControls() {
+  if (!isApproved() || !engine.tracks.length) return;
+  const label =
+    markerPresetSelect.value === '__custom__'
+      ? markerCustomInput.value.trim() || 'Marker'
+      : markerPresetSelect.value;
+  const marker = engine.addMarker(label, engine.getCurrentTime());
+  if (marker) {
+    ui.showToast(`Marker „${marker.label}“ gesetzt`);
+  }
+}
+
+document.getElementById('btn-add-marker').addEventListener('click', addCurrentMarkerFromControls);
+
+document.getElementById('btn-loop-section').addEventListener('click', () => {
+  if (!isApproved()) return;
+  const res = engine.loopSelectedSection();
+  if (!res.ok) {
+    ui.showToast(
+      res.reason === 'too_short'
+        ? 'Dieser Abschnitt ist zu kurz zum Loopen'
+        : 'Bitte zuerst einen Marker auswählen'
+    );
+    return;
+  }
+  ui.showToast(res.active ? `Loop aktiv: ${res.section.label}` : 'Teil-Loop ausgeschaltet');
+});
+
+document.getElementById('btn-move-marker-here').addEventListener('click', () => {
+  if (!isApproved() || !engine.selectedMarkerId) return;
+  const moved = engine.moveMarker(engine.selectedMarkerId, engine.getCurrentTime());
+  if (moved) {
+    ui.showToast(`Marker „${moved.label}“ verschoben`);
+  }
+});
+
+document.getElementById('btn-delete-marker').addEventListener('click', () => {
+  if (!isApproved() || !engine.selectedMarkerId) return;
+  if (engine.removeMarker(engine.selectedMarkerId)) {
+    ui.showToast('Marker gelöscht');
+  }
+});
+
+document.getElementById('btn-save-band-markers').addEventListener('click', async () => {
+  if (!isApproved() || !currentAuth.isAdmin || !engine.bandSongId) return;
+  try {
+    await libraryService.saveSongMarkers(engine.bandSongId, engine.markers);
+    ui.showToast('Marker für die ganze Band gespeichert');
+  } catch (err) {
+    ui.showError(err.message || 'Marker konnten nicht in Firestore gespeichert werden.');
+  }
 });
 
 document.getElementById('btn-click-l-band-r').addEventListener('click', () => {
@@ -985,6 +1053,18 @@ document.addEventListener('keydown', (e) => {
       if (!engine.toggleLoop()) {
         ui.showToast('Bitte zuerst Punkt A und Punkt B setzen');
       }
+      break;
+    case 'KeyM':
+      e.preventDefault();
+      addCurrentMarkerFromControls();
+      break;
+    case 'BracketLeft':
+      e.preventDefault();
+      engine.jumpToRelativeMarker(-1);
+      break;
+    case 'BracketRight':
+      e.preventDefault();
+      engine.jumpToRelativeMarker(1);
       break;
     case 'KeyC':
       e.preventDefault();

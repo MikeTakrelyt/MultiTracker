@@ -17,6 +17,8 @@ export class WaveformView {
     this.loopA = null;
     this.loopB = null;
     this.loopEnabled = false;
+    this.markers = [];
+    this.selectedSection = null;
     this.hoverRatio = null;
     this.isScrubbing = false;
 
@@ -158,6 +160,12 @@ export class WaveformView {
     this.render();
   }
 
+  setMarkers(markers, selectedSection) {
+    this.markers = Array.isArray(markers) ? markers : [];
+    this.selectedSection = selectedSection || null;
+    this.render();
+  }
+
   clear() {
     this.peaks = new Float32Array(0);
     this.duration = 0;
@@ -165,6 +173,8 @@ export class WaveformView {
     this.loopA = null;
     this.loopB = null;
     this.loopEnabled = false;
+    this.markers = [];
+    this.selectedSection = null;
     this.hoverRatio = null;
     this.render();
   }
@@ -189,6 +199,14 @@ export class WaveformView {
     ctx.moveTo(0, h / 2);
     ctx.lineTo(w, h / 2);
     ctx.stroke();
+
+    // Selected song section highlight
+    if (this.duration > 0 && this.selectedSection && this.selectedSection.end > this.selectedSection.start) {
+      const sx = (this.selectedSection.start / this.duration) * w;
+      const ex = (this.selectedSection.end / this.duration) * w;
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+      ctx.fillRect(sx, 0, Math.max(2, ex - sx), h);
+    }
 
     // A/B Loop region overlay
     if (this.duration > 0 && (this.loopA !== null || this.loopB !== null)) {
@@ -245,6 +263,38 @@ export class WaveformView {
 
         ctx.fillStyle = isPlayed ? '#38bdf8' : 'rgba(148, 163, 184, 0.36)';
         ctx.fillRect(x, midY - barHalf, barW, barHalf * 2);
+      }
+    }
+
+    // Song structure markers (dashed vertical lines + labels along bottom edge)
+    if (this.duration > 0 && this.markers.length > 0) {
+      ctx.font = '700 10px Inter, system-ui, sans-serif';
+      let lastLabelRight = -Infinity;
+      for (const m of this.markers) {
+        const mx = Math.max(0, Math.min(w - 1, (m.time / this.duration) * w));
+        const color = m.color || '#38bdf8';
+
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.globalAlpha = 0.72;
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(mx, 0);
+        ctx.lineTo(mx, h);
+        ctx.stroke();
+        ctx.restore();
+
+        const textW = ctx.measureText(m.label).width;
+        const pillW = Math.min(84, textW + 10);
+        const pillX = Math.min(w - pillW, mx);
+        if (pillX >= lastLabelRight + 3) {
+          ctx.fillStyle = color;
+          ctx.fillRect(pillX, h - 16, pillW, 15);
+          ctx.fillStyle = '#090d12';
+          ctx.fillText(m.label, pillX + 5, h - 5, pillW - 8);
+          lastLabelRight = pillX + pillW;
+        }
       }
     }
 

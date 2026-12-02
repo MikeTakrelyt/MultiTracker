@@ -46,6 +46,7 @@ export class UIController {
   constructor(engine, waveform) {
     this.engine = engine;
     this.waveform = waveform;
+    this.isAdmin = false;
     this.trackRefs = new Map();
     this._rafId = null;
 
@@ -75,6 +76,12 @@ export class UIController {
       loopATime: document.getElementById('loop-a-time'),
       loopBTime: document.getElementById('loop-b-time'),
       btnLoopToggle: document.getElementById('btn-loop-toggle'),
+
+      markersChips: document.getElementById('markers-chips'),
+      btnLoopSection: document.getElementById('btn-loop-section'),
+      btnMoveMarkerHere: document.getElementById('btn-move-marker-here'),
+      btnDeleteMarker: document.getElementById('btn-delete-marker'),
+      btnSaveBandMarkers: document.getElementById('btn-save-band-markers'),
 
       mixerTracks: document.getElementById('mixer-tracks'),
       masterFader: document.getElementById('master-fader'),
@@ -360,6 +367,24 @@ export class UIController {
 
     this.waveform.setLoop(this.engine.loopA, this.engine.loopB, this.engine.loopEnabled);
 
+    // Song structure markers & section selection
+    const selectedSection = this.engine.getSelectedSection();
+    this.waveform.setMarkers(this.engine.markers, selectedSection);
+    this._renderMarkerChips(selectedSection);
+
+    const hasSelection = Boolean(selectedSection);
+    const isSectionLooped = this.engine.isSectionLooped(selectedSection);
+    this.els.btnLoopSection.disabled = !hasSelection;
+    this.els.btnMoveMarkerHere.disabled = !this.engine.selectedMarkerId;
+    this.els.btnDeleteMarker.disabled = !this.engine.selectedMarkerId;
+    this.els.btnLoopSection.setAttribute('aria-pressed', String(isSectionLooped));
+    this.els.btnLoopSection.textContent = hasSelection
+      ? isSectionLooped
+        ? `↻ Loop aktiv: ${selectedSection.label}`
+        : `↻ „${selectedSection.label}“ loopen`
+      : '↻ Teil loopen';
+    this.els.btnSaveBandMarkers.hidden = !(this.isAdmin && Boolean(this.engine.bandSongId));
+
     // Master fader
     this._updateMasterReadout(this.engine.masterVolume);
 
@@ -470,5 +495,58 @@ export class UIController {
     const zeroMeter = { peak: 0, hold: 0, clipped: false };
     this._applyMeter(this.els.masterMeterL, this.els.masterHoldL, this.els.masterClipL, zeroMeter);
     this._applyMeter(this.els.masterMeterR, this.els.masterHoldR, this.els.masterClipR, zeroMeter);
+
+    this.els.markersChips.innerHTML = '';
+    this.els.btnLoopSection.disabled = true;
+    this.els.btnLoopSection.setAttribute('aria-pressed', 'false');
+    this.els.btnLoopSection.textContent = '↻ Teil loopen';
+    this.els.btnMoveMarkerHere.disabled = true;
+    this.els.btnDeleteMarker.disabled = true;
+    this.els.btnSaveBandMarkers.hidden = true;
+  }
+
+  _renderMarkerChips(selectedSection) {
+    const container = this.els.markersChips;
+    container.innerHTML = '';
+
+    if (!this.engine.markers.length) {
+      const empty = document.createElement('span');
+      empty.className = 'markers-empty';
+      empty.textContent = 'Noch keine Marker gesetzt (z. B. Intro, Verse, Chorus).';
+      container.appendChild(empty);
+      return;
+    }
+
+    const sectionLooped = this.engine.isSectionLooped(selectedSection);
+
+    this.engine.markers.forEach((marker, idx) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'marker-chip';
+      chip.setAttribute('role', 'listitem');
+      chip.style.setProperty('--marker-color', marker.color || '#38bdf8');
+
+      const inSelection =
+        selectedSection && idx >= selectedSection.startIdx && idx <= selectedSection.endIdx;
+      chip.classList.toggle('is-selected', Boolean(inSelection));
+      chip.classList.toggle('is-looped', Boolean(inSelection && sectionLooped));
+
+      const labelSpan = document.createElement('span');
+      labelSpan.textContent = marker.label;
+
+      const timeSpan = document.createElement('span');
+      timeSpan.className = 'marker-chip-time mono';
+      timeSpan.textContent = formatTime(marker.time, false);
+
+      chip.append(labelSpan, timeSpan);
+      chip.addEventListener('click', (e) => {
+        this.engine.selectMarker(marker.id, {
+          extendRange: e.shiftKey,
+          seekToStart: true
+        });
+      });
+
+      container.appendChild(chip);
+    });
   }
 }

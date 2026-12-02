@@ -322,10 +322,61 @@
             <canvas id="waveform-canvas" class="waveform-canvas" aria-label="Summen-Wellenform zum Spulen"></canvas>
           </div>
 
+          <div id="markers-panel" class="markers-panel" aria-label="Song-Struktur-Marker und Teil-Loop">
+            <div class="markers-toolbar">
+              <div class="markers-add-group">
+                <select id="marker-preset-select" class="select-input" aria-label="Marker-Typ auswählen">
+                  <option value="Intro">Intro</option>
+                  <option value="Verse">Verse</option>
+                  <option value="Pre-Chorus">Pre-Chorus</option>
+                  <option value="Chorus" selected>Chorus</option>
+                  <option value="Bridge">Bridge</option>
+                  <option value="Solo">Solo</option>
+                  <option value="Instrumental">Instrumental</option>
+                  <option value="Outro">Outro</option>
+                  <option value="__custom__">Eigener Name…</option>
+                </select>
+                <input
+                  type="text"
+                  id="marker-custom-input"
+                  class="text-input text-input-sm"
+                  placeholder="Marker-Name"
+                  maxlength="32"
+                  aria-label="Eigener Marker-Name"
+                  hidden
+                >
+                <button type="button" id="btn-add-marker" class="btn btn-sm btn-secondary" title="Marker an aktueller Position setzen [Taste M]">
+                  + Marker hier setzen
+                </button>
+              </div>
+
+              <div class="markers-action-group">
+                <button type="button" id="btn-loop-section" class="btn btn-sm btn-section-loop" aria-pressed="false" disabled title="Markierten Song-Teil endlos loopen">
+                  ↻ Teil loopen
+                </button>
+                <button type="button" id="btn-move-marker-here" class="btn btn-sm btn-ghost" disabled title="Markierten Marker an aktuelle Position verschieben">
+                  Hierhin
+                </button>
+                <button type="button" id="btn-delete-marker" class="btn btn-sm btn-ghost" disabled title="Markierten Marker löschen">
+                  Löschen
+                </button>
+                <button type="button" id="btn-save-band-markers" class="btn btn-sm btn-accent" hidden title="Marker für alle Bandmitglieder in Firestore speichern">
+                  Für Band speichern
+                </button>
+              </div>
+            </div>
+
+            <div class="markers-chips-row">
+              <div id="markers-chips" class="markers-chips" role="list" aria-label="Gesetzte Song-Marker"></div>
+              <span class="markers-hint">Klick = Springen &amp; markieren • Shift+Klick = Bereich (z. B. Verse → Chorus)</span>
+            </div>
+          </div>
+
           <div class="shortcuts-bar" aria-hidden="true">
             <span><kbd>Leertaste</kbd> Play/Pause</span>
             <span><kbd>Pos1</kbd> Stopp</span>
             <span><kbd>←</kbd>/<kbd>→</kbd> ±5s</span>
+            <span><kbd>M</kbd> Marker</span>
             <span><kbd>L</kbd> Loop</span>
             <span><kbd>C</kbd> Click L/Band R</span>
             <span class="hint-dblclick">Doppelklick auf Fader/Pan = Standardwert</span>

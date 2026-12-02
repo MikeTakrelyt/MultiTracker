@@ -4,6 +4,27 @@ const CLICK_NAME_REGEX = /click|klick|metronom|cue|count/i;
 const RAMP_TC = 0.012;
 const PEAK_HOLD_MS = 1200;
 
+export const MARKER_PRESETS = [
+  { label: 'Intro', color: '#38bdf8' },
+  { label: 'Verse', color: '#22c55e' },
+  { label: 'Pre-Chorus', color: '#14b8a6' },
+  { label: 'Chorus', color: '#f59e0b' },
+  { label: 'Bridge', color: '#a855f7' },
+  { label: 'Solo', color: '#ec4899' },
+  { label: 'Instrumental', color: '#6366f1' },
+  { label: 'Outro', color: '#94a3b8' }
+];
+
+export function colorForMarkerLabel(label) {
+  const clean = String(label || '').trim().toLowerCase();
+  const preset = MARKER_PRESETS.find((p) => clean.includes(p.label.toLowerCase()));
+  if (preset) return preset.color;
+  const fallback = ['#38bdf8', '#22c55e', '#f59e0b', '#a855f7', '#ec4899', '#14b8a6'];
+  let sum = 0;
+  for (let i = 0; i < clean.length; i += 1) sum += clean.charCodeAt(i);
+  return fallback[sum % fallback.length];
+}
+
 /**
  * Sample-accurate Web Audio API multitrack stem engine.
  * Dispatches custom events: 'statechange', 'tracksloaded', 'ended', 'reset'.
@@ -25,8 +46,13 @@ export class AudioEngine extends EventTarget {
     this.tracks = [];
     this.songTitle = '';
     this.manifestUrl = null;
+    this.bandSongId = null;
     this.songId = null;
     this.duration = 0;
+
+    this.markers = [];
+    this.selectedMarkerId = null;
+    this.selectedRangeEndId = null;
 
     this.isPlaying = false;
     this.pauseOffset = 0;
@@ -184,7 +210,9 @@ export class AudioEngine extends EventTarget {
     const title = options.title || `${decoded.length} Online-Stems`;
     return this.loadTracks(decoded, {
       title,
-      manifestUrl: options.manifestUrl || null
+      manifestUrl: options.manifestUrl || null,
+      bandSongId: options.bandSongId || null,
+      defaultMarkers: options.defaultMarkers || null
     });
   }
 
@@ -210,6 +238,7 @@ export class AudioEngine extends EventTarget {
 
     this.songTitle = meta.title || `${decodedTracks.length} Stems`;
     this.manifestUrl = meta.manifestUrl || null;
+    this.bandSongId = meta.bandSongId || null;
     this.duration = decodedTracks.reduce((max, t) => Math.max(max, t.buffer.duration), 0);
     this.pauseOffset = 0;
     this.baseOffset = 0;
@@ -217,6 +246,9 @@ export class AudioEngine extends EventTarget {
     this.loopA = null;
     this.loopB = null;
     this.loopEnabled = false;
+    this.markers = [];
+    this.selectedMarkerId = null;
+    this.selectedRangeEndId = null;
     this.clickLBandR = false;
     this.masterVolume = 1.0;
 
@@ -272,6 +304,12 @@ export class AudioEngine extends EventTarget {
       restoredMix = this._applySavedMix(saved);
     }
 
+    if (saved && Array.isArray(saved.markers)) {
+      this.markers = this._normalizeMarkers(saved.markers);
+    } else if (Array.isArray(meta.defaultMarkers)) {
+      this.markers = this._normalizeMarkers(meta.defaultMarkers);
+    }
+
     this._applyRoutingAndGains(true);
     this.dispatchEvent(new CustomEvent('tracksloaded', { detail: { restoredMix } }));
     this.dispatchEvent(new CustomEvent('statechange'));
@@ -312,6 +350,12 @@ export class AudioEngine extends EventTarget {
     saveMix(this.songId, {
       masterVolume: this.masterVolume,
       clickLBandR: this.clickLBandR,
+      markers: this.markers.map((m) => ({
+        id: m.id,
+        label: m.label,
+        time: m.time,
+        color: m.color
+      })),
       tracks: this.tracks.map((t) => ({
         name: t.name,
         volume: t.volume,
@@ -550,6 +594,203 @@ export class AudioEngine extends EventTarget {
     this.dispatchEvent(new CustomEvent('statechange'));
   }
 
+  /**
+   * Atomically sets an A/B loop range and jumps to the start if playing outside it.
+   * @param {number} startSec
+   * @param {number} endSec
+   * @param {boolean} [enable]
+   * @returns {boolean}
+   */
+  setLoopRange(startSec, endSec, enable = true) {
+    const start = Math.max(0, Math.min(this.duration, startSec));
+    const end = Math.max(0, Math.min(this.duration, endSec));
+    if (end <= start + 0.1) {
+      return false;
+    }
+
+    this.loopA = start;
+    this.loopB = end;
+    this.loopEnabled = Boolean(enable);
+    this._scheduledLoop = null;
+
+    if (this.isPlaying && this.loopEnabled) {
+      const nowPos = this.getCurrentTime();
+      if (nowPos < start || nowPos >= end) {
+        this.play(start);
+        return true;
+      }
+      this.play(nowPos);
+      return true;
+    }
+
+    if (!this.isPlaying && this.loopEnabled) {
+      this.pauseOffset = start;
+      this.baseOffset = start;
+    }
+    this.dispatchEvent(new CustomEvent('statechange'));
+    return true;
+  }
+
+  // --- Song Structure Markers ---
+
+  _normalizeMarkers(list) {
+    if (!Array.isArray(list)) return [];
+    const maxDur = this.duration > 0 ? this.duration : Number.MAX_SAFE_INTEGER;
+    return list
+      .filter((m) => m && typeof m.label === 'string' && Number.isFinite(Number(m.time)))
+      .map((m, idx) => {
+        const label = m.label.trim().slice(0, 32) || `Marker ${idx + 1}`;
+        const time = Math.max(0, Math.min(maxDur, Math.round(Number(m.time) * 100) / 100));
+        return {
+          id: typeof m.id === 'string' && m.id ? m.id : `m-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          label,
+          time,
+          color: typeof m.color === 'string' && m.color ? m.color : colorForMarkerLabel(label)
+        };
+      })
+      .sort((a, b) => a.time - b.time);
+  }
+
+  addMarker(label, time = this.getCurrentTime(), color = null) {
+    if (!this.tracks.length) return null;
+    const cleanLabel = String(label || '').trim().slice(0, 32) || 'Marker';
+    const clamped = Math.max(0, Math.min(this.duration, Math.round(time * 100) / 100));
+    const marker = {
+      id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      label: cleanLabel,
+      time: clamped,
+      color: color || colorForMarkerLabel(cleanLabel)
+    };
+    this.markers = this._normalizeMarkers([...this.markers, marker]);
+    this.selectedMarkerId = marker.id;
+    this.selectedRangeEndId = null;
+    this._persistMix();
+    this.dispatchEvent(new CustomEvent('statechange'));
+    return marker;
+  }
+
+  moveMarker(id, newTime = this.getCurrentTime()) {
+    const target = this.markers.find((m) => m.id === id);
+    if (!target) return null;
+    target.time = Math.max(0, Math.min(this.duration, Math.round(newTime * 100) / 100));
+    this.markers = this._normalizeMarkers(this.markers);
+    this._persistMix();
+    this.dispatchEvent(new CustomEvent('statechange'));
+    return target;
+  }
+
+  removeMarker(id) {
+    const prevLen = this.markers.length;
+    this.markers = this.markers.filter((m) => m.id !== id);
+    if (this.markers.length === prevLen) return false;
+    if (this.selectedMarkerId === id) {
+      this.selectedMarkerId = null;
+      this.selectedRangeEndId = null;
+    } else if (this.selectedRangeEndId === id) {
+      this.selectedRangeEndId = null;
+    }
+    this._persistMix();
+    this.dispatchEvent(new CustomEvent('statechange'));
+    return true;
+  }
+
+  selectMarker(id, { extendRange = false, seekToStart = true } = {}) {
+    const idx = this.markers.findIndex((m) => m.id === id);
+    if (idx === -1) return null;
+
+    if (extendRange && this.selectedMarkerId && this.selectedMarkerId !== id) {
+      this.selectedRangeEndId = id;
+    } else {
+      this.selectedMarkerId = id;
+      this.selectedRangeEndId = null;
+    }
+
+    const section = this.getSelectedSection();
+    if (seekToStart && section) {
+      this.seek(section.start);
+    } else {
+      this.dispatchEvent(new CustomEvent('statechange'));
+    }
+    return section;
+  }
+
+  getSelectedSection() {
+    if (!this.selectedMarkerId || !this.markers.length) return null;
+    const idxA = this.markers.findIndex((m) => m.id === this.selectedMarkerId);
+    if (idxA === -1) return null;
+
+    let idxB = idxA;
+    if (this.selectedRangeEndId) {
+      const foundB = this.markers.findIndex((m) => m.id === this.selectedRangeEndId);
+      if (foundB !== -1) idxB = foundB;
+    }
+
+    const startIdx = Math.min(idxA, idxB);
+    const endIdx = Math.max(idxA, idxB);
+    const start = this.markers[startIdx].time;
+    const end = endIdx + 1 < this.markers.length ? this.markers[endIdx + 1].time : this.duration;
+    const spanMarkers = this.markers.slice(startIdx, endIdx + 1);
+    const label =
+      startIdx === endIdx
+        ? this.markers[startIdx].label
+        : `${this.markers[startIdx].label} → ${this.markers[endIdx].label}`;
+
+    return {
+      start,
+      end,
+      startIdx,
+      endIdx,
+      label,
+      markers: spanMarkers
+    };
+  }
+
+  isSectionLooped(section = this.getSelectedSection()) {
+    if (!section || !this.isLoopActive()) return false;
+    return (
+      Math.abs(this.loopA - section.start) < 0.05 &&
+      Math.abs(this.loopB - section.end) < 0.05
+    );
+  }
+
+  loopSelectedSection() {
+    const section = this.getSelectedSection();
+    if (!section) return { ok: false, reason: 'none' };
+    if (section.end <= section.start + 0.1) {
+      return { ok: false, reason: 'too_short' };
+    }
+    if (this.isSectionLooped(section)) {
+      this.toggleLoop(false);
+      return { ok: true, active: false, section };
+    }
+    this.setLoopRange(section.start, section.end, true);
+    return { ok: true, active: true, section };
+  }
+
+  jumpToRelativeMarker(delta) {
+    if (!this.markers.length) return null;
+    const pos = this.getCurrentTime();
+    let target = null;
+    if (delta < 0) {
+      for (let i = this.markers.length - 1; i >= 0; i -= 1) {
+        if (this.markers[i].time < pos - 0.4) {
+          target = this.markers[i];
+          break;
+        }
+      }
+      if (!target) target = this.markers[0];
+    } else {
+      for (let i = 0; i < this.markers.length; i += 1) {
+        if (this.markers[i].time > pos + 0.15) {
+          target = this.markers[i];
+          break;
+        }
+      }
+      if (!target) target = this.markers[this.markers.length - 1];
+    }
+    return this.selectMarker(target.id, { seekToStart: true });
+  }
+
   _cancelPendingLoop() {
     if (!this._scheduledLoop) return;
     const currentPos = this.getCurrentTime();
@@ -761,6 +1002,7 @@ export class AudioEngine extends EventTarget {
     this._teardownTracks();
     this.songTitle = '';
     this.manifestUrl = null;
+    this.bandSongId = null;
     this.songId = null;
     this.duration = 0;
     this.pauseOffset = 0;
@@ -772,6 +1014,9 @@ export class AudioEngine extends EventTarget {
     this.loopA = null;
     this.loopB = null;
     this.loopEnabled = false;
+    this.markers = [];
+    this.selectedMarkerId = null;
+    this.selectedRangeEndId = null;
     this.clearClipIndicators();
 
     if (this.masterGain && this.ctx) {

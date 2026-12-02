@@ -199,6 +199,25 @@ export class LibraryService {
   }
 
   /**
+   * Saves song structure markers onto a protected Firestore `mt_songs` document (Admin only).
+   * @param {string} songId
+   * @param {Array<{id: string, label: string, time: number, color: string}>} markers
+   */
+  async saveSongMarkers(songId, markers) {
+    if (!songId) return;
+    const clean = (Array.isArray(markers) ? markers : []).slice(0, 64).map((m) => ({
+      id: String(m.id || ''),
+      label: String(m.label || 'Marker').trim().slice(0, 32),
+      time: Number(m.time) || 0,
+      color: String(m.color || '#38bdf8')
+    }));
+    await updateDoc(doc(db, COLLECTIONS.SONGS, songId), {
+      markers: clean,
+      updatedAt: serverTimestamp()
+    });
+  }
+
+  /**
    * Loads an approved Firestore song into the Web Audio engine.
    * @param {object} song
    * @param {import('./audio-engine.js').AudioEngine} engine
@@ -209,10 +228,14 @@ export class LibraryService {
       throw new Error('Dieser Song enthält keine Stems.');
     }
 
+    const defaultMarkers = Array.isArray(song.markers) ? song.markers : [];
+
     if (song.storageType === 'external') {
       return engine.fetchAndDecodeUrls(song.stems, {
         title: song.title,
         manifestUrl: null,
+        bandSongId: song.id,
+        defaultMarkers,
         onProgress
       });
     }
@@ -252,7 +275,9 @@ export class LibraryService {
 
     return engine.loadTracks(decoded, {
       title: song.title,
-      manifestUrl: null
+      manifestUrl: null,
+      bandSongId: song.id,
+      defaultMarkers
     });
   }
 }

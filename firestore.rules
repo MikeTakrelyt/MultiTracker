@@ -42,6 +42,7 @@ rules_version = '2';
 //   - notes       : string (required, 0..500 chars)
 //   - storageType : string (required, 'storage' | 'external')
 //   - stems       : list (required, 1..32 stem entries)
+//   - markers     : list (optional, max 64 marker objects)
 //   - createdBy   : string (required, immutable, creator UID, 1..128 chars)
 //   - createdAt   : timestamp (required, immutable)
 //   - updatedAt   : timestamp (required)
@@ -115,7 +116,7 @@ service cloud.firestore {
     }
 
     function mtIsValidSong(data) {
-      return mtHasOnlyAllowedFields(['title', 'bpm', 'notes', 'storageType', 'stems', 'createdBy', 'createdAt', 'updatedAt'])
+      return mtHasOnlyAllowedFields(['title', 'bpm', 'notes', 'storageType', 'stems', 'markers', 'createdBy', 'createdAt', 'updatedAt'])
         && mtHasRequiredFields(['title', 'bpm', 'notes', 'storageType', 'stems', 'createdBy', 'createdAt', 'updatedAt'])
         && data.title is string
         && data.title.size() >= 1
@@ -130,6 +131,7 @@ service cloud.firestore {
         && data.stems is list
         && data.stems.size() >= 1
         && data.stems.size() <= 32
+        && (!('markers' in data) || (data.markers is list && data.markers.size() <= 64))
         && data.createdBy is string
         && data.createdBy.size() >= 1
         && data.createdBy.size() <= 128

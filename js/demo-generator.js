@@ -261,6 +261,13 @@ export function generateDemoStems(ctx) {
 
   return {
     title: 'Demo Band Session (120 BPM)',
+    markers: [
+      { id: 'demo-intro', label: 'Intro', time: 0, color: '#38bdf8' },
+      { id: 'demo-verse', label: 'Verse', time: 4, color: '#22c55e' },
+      { id: 'demo-chorus', label: 'Chorus', time: 8, color: '#f59e0b' },
+      { id: 'demo-bridge', label: 'Bridge', time: 12, color: '#a855f7' },
+      { id: 'demo-outro', label: 'Outro', time: 14, color: '#94a3b8' }
+    ],
     tracks: [
       { name: '01_Click', buffer: clickBuf, click: true },
       { name: '02_Drums', buffer: drumsBuf, click: false },

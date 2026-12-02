@@ -44,6 +44,7 @@ Falls du Stems direkt über den Admin-Dialog in Firebase Storage (`/mt_songs/`) 
 - **Master-Kanalzug:** Master-Fader (`0–200 %`), Stereo **L/R Peak-Meter** (über `ChannelSplitterNode`), Clip-Warnung und *Mix zurücksetzen*.
 - **Proberaum-Modus „Click L / Band R“:** Routet alle markierten Click-Spuren hart nach **Links (`-1`)** (In-Ear/Drummer) und alle übrigen Band-Spuren hart nach **Rechts (`+1`)** (PA). Beim Ausschalten werden die vorherigen Pan-Werte wiederhergestellt.
 - **Transport, Wellenform & A/B-Loop:** Summen-Wellenform mit Klick-/Drag-Scrubbing und nahtlosem A/B-Loop.
+- **Song-Struktur-Marker & Teil-Loop:** Marker für `Intro`, `Verse`, `Pre-Chorus`, `Chorus`, `Bridge`, `Solo`, `Outro` (oder eigene Namen) setzen, direkt in der Wellenform sehen, per Klick (oder `Shift+Klick` für zusammenhängende Bereiche) markieren und mit **„Teil loopen“** nahtlos üben. Admins können Marker zusätzlich für alle Bandmitglieder in Firestore speichern.
 - **Mix-Speicher (`localStorage`):** Merkt sich Fader, Pan, Mute, Solo, Master-Volume und Routing je Song im Browser.
 - **Reset:** Stoppt die Wiedergabe, trennt alle Audio-Nodes/Buffer, setzt die Zeit auf `00:00` und kehrt zur Übersicht zurück.
 
@@ -56,6 +57,7 @@ Falls du Stems direkt über den Admin-Dialog in Firebase Storage (`/mt_songs/`) 
 | `Leertaste` | Play / Pause |
 | `Pos1` (`Home`) | Stopp & zurück auf `00:00` |
 | `←` / `→` | 5 Sekunden zurück / vor |
+| `M` | Marker an aktueller Position setzen |
 | `L` | A/B-Loop ein / aus |
 | `C` | Click L / Band R umschalten |
 
