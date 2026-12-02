@@ -1,0 +1,21 @@
+# OS & Editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Logs & Dependencies
+*.log
+node_modules/
+
+# Local test audio files
+stems/
+*.wav
+*.mp3
+*.ogg
+*.opus
+*.flac
+*.m4a

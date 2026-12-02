@@ -1,0 +1,26 @@
+{
+  "title": "Beispiel-Song (120 BPM)",
+  "stems": [
+    {
+      "name": "01_Click",
+      "url": "https://cdn.example.com/songs/beispiel/01_Click.ogg",
+      "click": true
+    },
+    {
+      "name": "02_Drums",
+      "url": "https://cdn.example.com/songs/beispiel/02_Drums.ogg"
+    },
+    {
+      "name": "03_Bass",
+      "url": "https://cdn.example.com/songs/beispiel/03_Bass.ogg"
+    },
+    {
+      "name": "04_Keys_Pad",
+      "url": "https://cdn.example.com/songs/beispiel/04_Keys_Pad.ogg"
+    },
+    {
+      "name": "05_Backing_Vocals",
+      "url": "https://cdn.example.com/songs/beispiel/05_Backing_Vocals.ogg"
+    }
+  ]
+}
