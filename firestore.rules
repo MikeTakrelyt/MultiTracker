@@ -1,0 +1,221 @@
+rules_version = '2';
+
+// =============================================================================
+// Merge-Ready Cloud Firestore Security Rules — MultiTracker
+// =============================================================================
+// Target Firebase Project : unserrezeptbuch-ce759 (Standard `(default)` database)
+// Collections Managed     : mt_users, mt_songs
+//
+// IMPORTANT MERGE INSTRUCTIONS:
+// MultiTracker shares the Firebase project `unserrezeptbuch-ce759` with an
+// active application (`UnserRezeptbuch`). When merging these rules in the
+// Firebase Console:
+//   1. DO NOT overwrite the existing `UnserRezeptbuch` match blocks or helpers.
+//   2. Copy the `mt*` helper/validator functions and the `match /mt_users/{uid}`
+//      and `match /mt_songs/{songId}` blocks into your existing
+//      `match /databases/{database}/documents { ... }` block.
+//   3. All MultiTracker helper and validator functions are prefixed with `mt`
+//      to avoid symbol collisions with `UnserRezeptbuch`.
+//   4. Keep the final default-deny `match /{document=**}` fallback at the
+//      bottom of your merged ruleset (after all app-specific match blocks).
+// =============================================================================
+
+// =============================================================================
+// Assumed Data Model
+// =============================================================================
+//
+// Collection: mt_users
+// Document ID: {uid} (Firebase Auth UID)
+// Fields:
+//   - email       : string (required, immutable, must match auth token email, 3..254 chars)
+//   - displayName : string (required, max 80 chars)
+//   - status      : string (required, 'pending' | 'approved' | 'rejected')
+//   - role        : string (required, 'member' | 'admin')
+//   - createdAt   : timestamp (required, immutable)
+//   - updatedAt   : timestamp (required)
+//
+// Collection: mt_songs
+// Document ID: {songId}
+// Fields:
+//   - title       : string (required, 1..120 chars)
+//   - bpm         : number | null (required key, null or 20..350)
+//   - notes       : string (required, 0..500 chars)
+//   - storageType : string (required, 'storage' | 'external')
+//   - stems       : list (required, 1..32 stem entries)
+//   - createdBy   : string (required, immutable, creator UID, 1..128 chars)
+//   - createdAt   : timestamp (required, immutable)
+//   - updatedAt   : timestamp (required)
+//
+// =============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // MultiTracker Helper Functions (`mt` prefix prevents symbol collisions)
+    // =========================================================================
+
+    function mtIsSignedIn() {
+      return request.auth != null;
+    }
+
+    function mtIsBootstrapAdmin() {
+      return mtIsSignedIn()
+        && request.auth.token.email == 'daniel.howahl@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function mtIsAdmin() {
+      return mtIsBootstrapAdmin()
+        || (
+          mtIsSignedIn()
+          && exists(/databases/$(database)/documents/mt_users/$(request.auth.uid))
+          && get(/databases/$(database)/documents/mt_users/$(request.auth.uid)).data.role == 'admin'
+          && get(/databases/$(database)/documents/mt_users/$(request.auth.uid)).data.status == 'approved'
+        );
+    }
+
+    function mtIsApprovedMember() {
+      return mtIsAdmin()
+        || (
+          mtIsSignedIn()
+          && exists(/databases/$(database)/documents/mt_users/$(request.auth.uid))
+          && get(/databases/$(database)/documents/mt_users/$(request.auth.uid)).data.status == 'approved'
+        );
+    }
+
+    function mtHasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function mtHasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function mtAreOnlyAffectedFields(fields) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+    }
+
+    // =========================================================================
+    // MultiTracker Domain Validators (enforced on both create and update)
+    // =========================================================================
+
+    function mtIsValidUser(data) {
+      return mtHasOnlyAllowedFields(['email', 'displayName', 'status', 'role', 'createdAt', 'updatedAt'])
+        && mtHasRequiredFields(['email', 'displayName', 'status', 'role', 'createdAt', 'updatedAt'])
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.displayName is string
+        && data.displayName.size() <= 80
+        && data.status in ['pending', 'approved', 'rejected']
+        && data.role in ['member', 'admin']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function mtIsValidSong(data) {
+      return mtHasOnlyAllowedFields(['title', 'bpm', 'notes', 'storageType', 'stems', 'createdBy', 'createdAt', 'updatedAt'])
+        && mtHasRequiredFields(['title', 'bpm', 'notes', 'storageType', 'stems', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 120
+        && (
+          data.bpm == null
+          || (data.bpm is number && data.bpm >= 20 && data.bpm <= 350)
+        )
+        && data.notes is string
+        && data.notes.size() <= 500
+        && data.storageType in ['storage', 'external']
+        && data.stems is list
+        && data.stems.size() >= 1
+        && data.stems.size() <= 32
+        && data.createdBy is string
+        && data.createdBy.size() >= 1
+        && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection: mt_users
+    // =========================================================================
+
+    match /mt_users/{uid} {
+      // Users may read only their own profile (contains PII: email); admins may read all.
+      allow get: if mtIsAdmin() || (mtIsSignedIn() && request.auth.uid == uid);
+
+      // Listing all users is restricted to admins (prevents PII enumeration).
+      allow list: if mtIsAdmin();
+
+      // Users may create only their own profile document with strict schema and role/status lock.
+      allow create: if mtIsSignedIn()
+        && request.auth.uid == uid
+        && mtIsValidUser(request.resource.data)
+        && request.resource.data.email == request.auth.token.email
+        && (
+          (
+            !mtIsBootstrapAdmin()
+            && request.resource.data.status == 'pending'
+            && request.resource.data.role == 'member'
+          )
+          || (
+            mtIsBootstrapAdmin()
+            && request.resource.data.status in ['pending', 'approved']
+            && request.resource.data.role in ['member', 'admin']
+          )
+        );
+
+      // Self-updates may only modify displayName and updatedAt; admin updates may also modify status and role.
+      // Full schema validation runs on every update to prevent Update Bypass attacks.
+      allow update: if mtIsValidUser(request.resource.data)
+        && (
+          (
+            mtIsSignedIn()
+            && request.auth.uid == uid
+            && mtAreOnlyAffectedFields(['displayName', 'updatedAt'])
+          )
+          || (
+            mtIsAdmin()
+            && mtAreOnlyAffectedFields(['status', 'role', 'displayName', 'updatedAt'])
+          )
+        );
+
+      // Admins may delete other user profiles, but cannot delete their own document.
+      allow delete: if mtIsAdmin() && request.auth.uid != uid;
+    }
+
+    // =========================================================================
+    // Collection: mt_songs
+    // =========================================================================
+
+    match /mt_songs/{songId} {
+      // Approved members (and admins) may read and query songs.
+      allow read: if mtIsApprovedMember();
+
+      // Only admins may create songs; createdBy must match the authenticated admin UID.
+      allow create: if mtIsAdmin()
+        && mtIsValidSong(request.resource.data)
+        && request.resource.data.createdBy == request.auth.uid;
+
+      // Only admins may update songs; createdBy and createdAt are immutable.
+      allow update: if mtIsAdmin()
+        && mtIsValidSong(request.resource.data)
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt;
+
+      // Only admins may delete songs.
+      allow delete: if mtIsAdmin();
+    }
+
+    // =========================================================================
+    // Default Deny Fallback
+    // =========================================================================
+    // Denies all other paths by default for standalone validation/testing.
+    // When merging into `unserrezeptbuch-ce759`, preserve existing UnserRezeptbuch
+    // match blocks above this fallback rather than overwriting them.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

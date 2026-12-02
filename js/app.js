@@ -1,14 +1,641 @@
 import { AudioEngine } from './audio-engine.js';
+import { AuthService } from './auth.js';
 import { generateDemoStems } from './demo-generator.js';
+import { ADMIN_EMAIL } from './firebase-config.js';
+import { LibraryService } from './library.js';
 import { UIController } from './ui.js';
 import { WaveformView } from './waveform.js';
 
 const engine = new AudioEngine();
+const authService = new AuthService();
+const libraryService = new LibraryService();
+
 const waveformCanvas = document.getElementById('waveform-canvas');
 const waveform = new WaveformView(waveformCanvas, {
   onSeek: (seconds) => engine.seek(seconds)
 });
 const ui = new UIController(engine, waveform);
+
+let currentAuth = authService.state;
+let unsubSongs = null;
+let unsubUsers = null;
+let handledInitialManifest = false;
+
+const isApproved = () => currentAuth.status === 'approved';
+
+// --- Gate Views & Topbar ---
+const authLoadingView = document.getElementById('auth-loading-view');
+const authView = document.getElementById('auth-view');
+const pendingView = document.getElementById('pending-view');
+const loadView = document.getElementById('load-view');
+const playerView = document.getElementById('player-view');
+const setupWarningBanner = document.getElementById('setup-warning-banner');
+
+const playerTopbarActions = document.getElementById('player-topbar-actions');
+const userTopbarActions = document.getElementById('user-topbar-actions');
+const userDisplayLabel = document.getElementById('user-display-label');
+const userAdminPill = document.getElementById('user-admin-pill');
+const btnOpenAdmin = document.getElementById('btn-open-admin');
+const btnLibraryAddSong = document.getElementById('btn-library-add-song');
+
+// Pending view elements
+const pendingBadge = document.getElementById('pending-badge');
+const pendingTitle = document.getElementById('pending-title');
+const pendingText = document.getElementById('pending-text');
+const pendingVerifyBox = document.getElementById('pending-verify-box');
+const pendingError = document.getElementById('pending-error');
+const btnResendVerify = document.getElementById('btn-resend-verify');
+
+// Dialogs
+const urlDialog = document.getElementById('url-dialog');
+const adminDialog = document.getElementById('admin-dialog');
+
+function clearFirestoreListeners() {
+  if (unsubSongs) {
+    unsubSongs();
+    unsubSongs = null;
+  }
+  if (unsubUsers) {
+    unsubUsers();
+    unsubUsers = null;
+  }
+}
+
+async function teardownSessionAudio() {
+  if (engine.tracks.length || engine.isPlaying) {
+    await engine.reset();
+    ui.clearToDropzone();
+  }
+  if (urlDialog.open) urlDialog.close();
+  if (adminDialog.open) adminDialog.close();
+}
+
+function parseManualUrlLines(raw) {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  return lines.map((line, idx) => {
+    const pipeIdx = line.indexOf('|');
+    if (pipeIdx !== -1) {
+      const name = line.slice(0, pipeIdx).trim();
+      const url = line.slice(pipeIdx + 1).trim();
+      return { name: name || `Spur ${idx + 1}`, url };
+    }
+    return { url: line };
+  });
+}
+
+// --- Auth State Subscription ---
+authService.subscribe(async (state) => {
+  currentAuth = state;
+  setupWarningBanner.hidden = !state.rulesSetupNeeded;
+
+  if (state.status === 'loading') {
+    authLoadingView.hidden = false;
+    authView.hidden = true;
+    pendingView.hidden = true;
+    loadView.hidden = true;
+    playerView.hidden = true;
+    playerTopbarActions.hidden = true;
+    userTopbarActions.hidden = true;
+    return;
+  }
+
+  authLoadingView.hidden = true;
+
+  if (state.status === 'signed_out') {
+    clearFirestoreListeners();
+    handledInitialManifest = false;
+    await teardownSessionAudio();
+
+    authView.hidden = false;
+    pendingView.hidden = true;
+    loadView.hidden = true;
+    playerView.hidden = true;
+    playerTopbarActions.hidden = true;
+    userTopbarActions.hidden = true;
+    return;
+  }
+
+  // Signed in (pending, rejected, or approved)
+  const label = state.profile?.displayName || state.user?.displayName || state.user?.email || 'Mitglied';
+  userDisplayLabel.textContent = label;
+  userAdminPill.hidden = !state.isAdmin;
+  btnOpenAdmin.hidden = !state.isAdmin;
+  btnLibraryAddSong.hidden = !state.isAdmin;
+  userTopbarActions.hidden = false;
+
+  if (state.status === 'pending' || state.status === 'rejected') {
+    clearFirestoreListeners();
+    await teardownSessionAudio();
+
+    authView.hidden = true;
+    pendingView.hidden = false;
+    loadView.hidden = true;
+    playerView.hidden = true;
+    playerTopbarActions.hidden = true;
+
+    const isRejected = state.status === 'rejected';
+    pendingBadge.textContent = isRejected ? 'Zugang abgelehnt' : 'Wartet auf Freigabe';
+    pendingBadge.classList.toggle('is-pending', !isRejected);
+    pendingBadge.classList.toggle('is-rejected', isRejected);
+    pendingTitle.textContent = isRejected
+      ? 'Zugriff nicht freigegeben'
+      : 'Konto noch nicht freigeschaltet';
+
+    const emailText = state.user?.email || '';
+    if (isRejected) {
+      pendingText.textContent = `Dein Konto (${emailText}) wurde vom Band-Admin nicht freigeschaltet.`;
+    } else if (emailText.toLowerCase() === ADMIN_EMAIL && !state.user?.emailVerified) {
+      pendingText.innerHTML =
+        `Dein Admin-Konto (<strong>${escapeHtml(emailText)}</strong>) ist angemeldet. ` +
+        'Bitte bestätige zuerst deine E-Mail-Adresse (oder melde dich mit Google an), damit die Admin-Rechte aktiv werden.';
+    } else {
+      pendingText.innerHTML =
+        `Dein Konto (<strong>${escapeHtml(emailText)}</strong>) wurde registriert, wartet aber noch auf die Freischaltung durch den Band-Admin. ` +
+        'Sobald du freigeschaltet wirst, öffnet sich der Player automatisch.';
+    }
+
+    const needsVerify = Boolean(state.user && !state.user.emailVerified);
+    pendingVerifyBox.hidden = !needsVerify;
+    btnResendVerify.hidden = !needsVerify;
+    pendingError.hidden = !state.error;
+    pendingError.textContent = state.error || '';
+    return;
+  }
+
+  // Approved member
+  authView.hidden = true;
+  pendingView.hidden = true;
+  playerTopbarActions.hidden = false;
+  if (engine.tracks.length > 0) {
+    loadView.hidden = true;
+    playerView.hidden = false;
+  } else {
+    loadView.hidden = false;
+    playerView.hidden = true;
+  }
+
+  if (!unsubSongs && !state.rulesSetupNeeded) {
+    unsubSongs = libraryService.subscribeSongs(
+      (songs) => renderBandSongs(songs),
+      (err) => {
+        if (err?.code === 'permission-denied') {
+          setupWarningBanner.hidden = false;
+        }
+        renderBandSongs([], 'Songbibliothek konnte noch nicht geladen werden.');
+      }
+    );
+  } else if (state.rulesSetupNeeded) {
+    renderBandSongs([], 'Bitte zuerst die Firestore-Regeln für mt_users und mt_songs in Firebase hinterlegen.');
+  }
+
+  if (state.isAdmin && !unsubUsers && !state.rulesSetupNeeded) {
+    unsubUsers = libraryService.subscribeUsers(
+      (users) => renderAdminUsers(users),
+      () => renderAdminUsers([], 'Nutzerliste konnte nicht geladen werden.')
+    );
+  }
+
+  if (!handledInitialManifest) {
+    handledInitialManifest = true;
+    void maybeAutoLoadManifestFromUrl();
+  }
+});
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+// --- Auth Form Handlers ---
+const tabAuthLogin = document.getElementById('tab-auth-login');
+const tabAuthRegister = document.getElementById('tab-auth-register');
+const authNameGroup = document.getElementById('auth-name-group');
+const authNameInput = document.getElementById('auth-name');
+const authEmailInput = document.getElementById('auth-email');
+const authPasswordInput = document.getElementById('auth-password');
+const btnAuthSubmit = document.getElementById('btn-auth-submit');
+const authError = document.getElementById('auth-error');
+const authInfo = document.getElementById('auth-info');
+let authMode = 'login';
+
+function setAuthMode(mode) {
+  authMode = mode;
+  const isRegister = mode === 'register';
+  tabAuthLogin.classList.toggle('is-active', !isRegister);
+  tabAuthRegister.classList.toggle('is-active', isRegister);
+  tabAuthLogin.setAttribute('aria-selected', String(!isRegister));
+  tabAuthRegister.setAttribute('aria-selected', String(isRegister));
+  authNameGroup.hidden = !isRegister;
+  authPasswordInput.autocomplete = isRegister ? 'new-password' : 'current-password';
+  btnAuthSubmit.textContent = isRegister ? 'Konto registrieren' : 'Anmelden';
+  authError.hidden = true;
+  authInfo.hidden = true;
+}
+
+tabAuthLogin.addEventListener('click', () => setAuthMode('login'));
+tabAuthRegister.addEventListener('click', () => setAuthMode('register'));
+
+document.getElementById('auth-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  authError.hidden = true;
+  authInfo.hidden = true;
+  btnAuthSubmit.disabled = true;
+
+  try {
+    const email = authEmailInput.value;
+    const password = authPasswordInput.value;
+    if (authMode === 'register') {
+      await authService.registerEmail(email, password, authNameInput.value);
+    } else {
+      await authService.signInEmail(email, password);
+    }
+    authPasswordInput.value = '';
+  } catch (err) {
+    authError.textContent = err.message || 'Anmeldung fehlgeschlagen.';
+    authError.hidden = false;
+  } finally {
+    btnAuthSubmit.disabled = false;
+  }
+});
+
+document.getElementById('btn-google-signin').addEventListener('click', async () => {
+  authError.hidden = true;
+  authInfo.hidden = true;
+  try {
+    await authService.signInGoogle();
+  } catch (err) {
+    authError.textContent = err.message || 'Google-Anmeldung fehlgeschlagen.';
+    authError.hidden = false;
+  }
+});
+
+document.getElementById('btn-forgot-password').addEventListener('click', async () => {
+  authError.hidden = true;
+  authInfo.hidden = true;
+  const email = authEmailInput.value.trim();
+  if (!email) {
+    authError.textContent = 'Bitte gib oben zuerst deine E-Mail-Adresse ein.';
+    authError.hidden = false;
+    return;
+  }
+  try {
+    await authService.resetPassword(email);
+    authInfo.textContent = `Passwort-Reset-Link wurde an ${email} gesendet.`;
+    authInfo.hidden = false;
+  } catch (err) {
+    authError.textContent = err.message || 'Passwort-Reset fehlgeschlagen.';
+    authError.hidden = false;
+  }
+});
+
+// Pending view & Logout actions
+document.getElementById('btn-recheck-status').addEventListener('click', async () => {
+  pendingError.hidden = true;
+  try {
+    await authService.reloadCurrentUser();
+    window.location.reload();
+  } catch (err) {
+    pendingError.textContent = err.message || 'Status konnte nicht aktualisiert werden.';
+    pendingError.hidden = false;
+  }
+});
+
+btnResendVerify.addEventListener('click', async () => {
+  pendingError.hidden = true;
+  try {
+    await authService.resendVerification();
+    ui.showToast('Bestätigungs-E-Mail wurde erneut gesendet');
+  } catch (err) {
+    pendingError.textContent = err.message || 'E-Mail konnte nicht gesendet werden.';
+    pendingError.hidden = false;
+  }
+});
+
+async function performLogout() {
+  clearFirestoreListeners();
+  await teardownSessionAudio();
+  clearManifestQueryParam();
+  await authService.logout();
+}
+
+document.getElementById('btn-logout').addEventListener('click', performLogout);
+document.getElementById('btn-pending-logout').addEventListener('click', performLogout);
+
+// --- Band Song Library Rendering ---
+const bandSongsList = document.getElementById('band-songs-list');
+
+function renderBandSongs(songs, errorText = '') {
+  bandSongsList.innerHTML = '';
+
+  if (errorText) {
+    const p = document.createElement('p');
+    p.className = 'library-empty';
+    p.textContent = errorText;
+    bandSongsList.appendChild(p);
+    return;
+  }
+
+  if (!songs.length) {
+    const p = document.createElement('p');
+    p.className = 'library-empty';
+    p.textContent = currentAuth.isAdmin
+      ? 'Noch keine Band-Songs gespeichert. Klicke oben rechts auf „+ Song hinzufügen“.'
+      : 'Noch keine Band-Songs vom Admin bereitgestellt. Du kannst unten eigene Stems oder Demo-Stems laden.';
+    bandSongsList.appendChild(p);
+    return;
+  }
+
+  for (const song of songs) {
+    const row = document.createElement('div');
+    row.className = 'song-item';
+
+    const meta = document.createElement('div');
+    meta.className = 'song-item-meta';
+
+    const titleEl = document.createElement('span');
+    titleEl.className = 'song-item-title';
+    titleEl.textContent = song.title || 'Unbenannter Song';
+
+    const subEl = document.createElement('div');
+    subEl.className = 'song-item-sub';
+    const stemCount = Array.isArray(song.stems) ? song.stems.length : 0;
+    const parts = [`${stemCount} Stems`];
+    if (song.bpm) parts.push(`${song.bpm} BPM`);
+    parts.push(song.storageType === 'storage' ? 'Firebase Storage' : 'Online-URLs');
+    if (song.notes) parts.push(song.notes);
+    subEl.textContent = parts.join(' • ');
+
+    meta.append(titleEl, subEl);
+
+    const actions = document.createElement('div');
+    actions.className = 'song-item-actions';
+
+    const btnLoad = document.createElement('button');
+    btnLoad.type = 'button';
+    btnLoad.className = 'btn btn-primary btn-sm';
+    btnLoad.textContent = 'Laden';
+    btnLoad.addEventListener('click', () => loadBandSong(song));
+    actions.appendChild(btnLoad);
+
+    if (currentAuth.isAdmin) {
+      const btnDel = document.createElement('button');
+      btnDel.type = 'button';
+      btnDel.className = 'btn btn-danger btn-sm';
+      btnDel.textContent = 'Löschen';
+      btnDel.addEventListener('click', async () => {
+        if (!window.confirm(`Song „${song.title}“ wirklich löschen?`)) return;
+        try {
+          await libraryService.deleteSong(song);
+          ui.showToast('Song gelöscht');
+        } catch (err) {
+          ui.showError(err.message || 'Song konnte nicht gelöscht werden.');
+        }
+      });
+      actions.appendChild(btnDel);
+    }
+
+    row.append(meta, actions);
+    bandSongsList.appendChild(row);
+  }
+}
+
+async function loadBandSong(song) {
+  if (!isApproved()) return;
+  ui.hideError();
+  try {
+    const total = song.stems?.length || 1;
+    ui.showLoading(`Lade „${song.title}“…`, 0, total);
+    await libraryService.loadSongIntoEngine(song, engine, ({ current, total: tot, label }) => {
+      ui.showLoading(`Lade: ${label}`, current, tot);
+    });
+  } catch (err) {
+    ui.showError(err.message || 'Song konnte nicht geladen werden.');
+  } finally {
+    ui.hideLoading();
+  }
+}
+
+// --- Admin Dialog & Member Management ---
+const tabAdminUsers = document.getElementById('tab-admin-users');
+const tabAdminSongs = document.getElementById('tab-admin-songs');
+const panelAdminUsers = document.getElementById('panel-admin-users');
+const panelAdminSongs = document.getElementById('panel-admin-songs');
+const adminUsersList = document.getElementById('admin-users-list');
+const adminSongForm = document.getElementById('admin-song-form');
+const adminSongTitle = document.getElementById('admin-song-title');
+const adminSongBpm = document.getElementById('admin-song-bpm');
+const adminSongNotes = document.getElementById('admin-song-notes');
+const adminSongUrls = document.getElementById('admin-song-urls');
+const adminSongFiles = document.getElementById('admin-song-files');
+const adminSongExternalBox = document.getElementById('admin-song-external-box');
+const adminSongStorageBox = document.getElementById('admin-song-storage-box');
+const btnSongModeExternal = document.getElementById('btn-song-mode-external');
+const btnSongModeStorage = document.getElementById('btn-song-mode-storage');
+const adminDialogError = document.getElementById('admin-dialog-error');
+const btnSubmitAdminSong = document.getElementById('btn-submit-admin-song');
+
+let adminSongMode = 'external';
+
+function switchAdminTab(tab) {
+  const isUsers = tab === 'users';
+  tabAdminUsers.classList.toggle('is-active', isUsers);
+  tabAdminSongs.classList.toggle('is-active', !isUsers);
+  tabAdminUsers.setAttribute('aria-selected', String(isUsers));
+  tabAdminSongs.setAttribute('aria-selected', String(!isUsers));
+  panelAdminUsers.hidden = !isUsers;
+  panelAdminSongs.hidden = isUsers;
+  adminDialogError.hidden = true;
+}
+
+function setAdminSongMode(mode) {
+  adminSongMode = mode;
+  const isExternal = mode === 'external';
+  btnSongModeExternal.classList.toggle('is-active', isExternal);
+  btnSongModeStorage.classList.toggle('is-active', !isExternal);
+  adminSongExternalBox.hidden = !isExternal;
+  adminSongStorageBox.hidden = isExternal;
+  adminDialogError.hidden = true;
+}
+
+function openAdminDialog(defaultTab = 'users') {
+  if (!isApproved() || !currentAuth.isAdmin) return;
+  switchAdminTab(defaultTab);
+  adminDialog.showModal();
+}
+
+tabAdminUsers.addEventListener('click', () => switchAdminTab('users'));
+tabAdminSongs.addEventListener('click', () => switchAdminTab('songs'));
+btnSongModeExternal.addEventListener('click', () => setAdminSongMode('external'));
+btnSongModeStorage.addEventListener('click', () => setAdminSongMode('storage'));
+btnOpenAdmin.addEventListener('click', () => openAdminDialog('users'));
+btnLibraryAddSong.addEventListener('click', () => openAdminDialog('songs'));
+document.getElementById('btn-close-admin-dialog').addEventListener('click', () => adminDialog.close());
+document.getElementById('btn-cancel-admin-dialog').addEventListener('click', () => adminDialog.close());
+
+function renderAdminUsers(users, errorText = '') {
+  adminUsersList.innerHTML = '';
+
+  if (errorText) {
+    const p = document.createElement('p');
+    p.className = 'library-empty';
+    p.textContent = errorText;
+    adminUsersList.appendChild(p);
+    return;
+  }
+
+  if (!users.length) {
+    const p = document.createElement('p');
+    p.className = 'library-empty';
+    p.textContent = 'Noch keine registrierten Mitglieder vorhanden.';
+    adminUsersList.appendChild(p);
+    return;
+  }
+
+  for (const member of users) {
+    const row = document.createElement('div');
+    row.className = 'admin-user-row';
+
+    const info = document.createElement('div');
+    info.className = 'admin-user-info';
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'admin-user-name';
+    nameEl.textContent = member.displayName || 'Bandmitglied';
+
+    const emailEl = document.createElement('span');
+    emailEl.className = 'admin-user-email';
+    emailEl.textContent = member.email || member.uid;
+
+    const badges = document.createElement('div');
+    badges.className = 'admin-user-badges';
+
+    const statusPill = document.createElement('span');
+    const st = member.status || 'pending';
+    statusPill.className = `status-pill is-${st}`;
+    statusPill.textContent =
+      st === 'approved' ? 'Freigeschaltet' : st === 'rejected' ? 'Gesperrt' : 'Wartet';
+    badges.appendChild(statusPill);
+
+    if (member.role === 'admin') {
+      const rolePill = document.createElement('span');
+      rolePill.className = 'role-pill';
+      rolePill.textContent = 'Admin';
+      badges.appendChild(rolePill);
+    }
+
+    info.append(nameEl, emailEl, badges);
+
+    const actions = document.createElement('div');
+    actions.className = 'admin-user-actions';
+    const isSelf = member.uid === currentAuth.user?.uid;
+
+    if (!isSelf) {
+      if (st !== 'approved') {
+        const btnApprove = document.createElement('button');
+        btnApprove.type = 'button';
+        btnApprove.className = 'btn btn-accent btn-sm';
+        btnApprove.textContent = 'Freischalten';
+        btnApprove.addEventListener('click', () =>
+          libraryService.updateUserAccess(member.uid, { status: 'approved' })
+        );
+        actions.appendChild(btnApprove);
+      }
+
+      if (st === 'approved') {
+        const btnReject = document.createElement('button');
+        btnReject.type = 'button';
+        btnReject.className = 'btn btn-danger btn-sm';
+        btnReject.textContent = 'Sperren';
+        btnReject.addEventListener('click', () =>
+          libraryService.updateUserAccess(member.uid, { status: 'rejected', role: 'member' })
+        );
+        actions.appendChild(btnReject);
+
+        const btnRole = document.createElement('button');
+        btnRole.type = 'button';
+        btnRole.className = 'btn btn-secondary btn-sm';
+        btnRole.textContent = member.role === 'admin' ? 'Admin entziehen' : 'Zum Admin';
+        btnRole.addEventListener('click', () =>
+          libraryService.updateUserAccess(member.uid, {
+            role: member.role === 'admin' ? 'member' : 'admin'
+          })
+        );
+        actions.appendChild(btnRole);
+      }
+
+      const btnDelete = document.createElement('button');
+      btnDelete.type = 'button';
+      btnDelete.className = 'btn btn-ghost btn-sm';
+      btnDelete.textContent = 'Entfernen';
+      btnDelete.addEventListener('click', async () => {
+        if (!window.confirm(`Profil von ${member.email} wirklich entfernen?`)) return;
+        await libraryService.deleteUserProfile(member.uid);
+      });
+      actions.appendChild(btnDelete);
+    }
+
+    row.append(info, actions);
+    adminUsersList.appendChild(row);
+  }
+}
+
+adminSongForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!isApproved() || !currentAuth.isAdmin) return;
+  adminDialogError.hidden = true;
+  btnSubmitAdminSong.disabled = true;
+
+  try {
+    const title = adminSongTitle.value;
+    const bpm = adminSongBpm.value;
+    const notes = adminSongNotes.value;
+    const adminUid = currentAuth.user.uid;
+
+    if (adminSongMode === 'external') {
+      const stems = parseManualUrlLines(adminSongUrls.value);
+      if (!stems.length) {
+        throw new Error('Bitte mindestens eine Stem-URL eingeben.');
+      }
+      for (const s of stems) {
+        s.url = new URL(s.url).href;
+      }
+      await libraryService.createExternalSong({ title, bpm, notes, stems }, adminUid);
+    } else {
+      const files = adminSongFiles.files;
+      if (!files || !files.length) {
+        throw new Error('Bitte mindestens eine Audio-Datei auswählen.');
+      }
+      ui.showLoading('Lade Stems in Firebase Storage hoch…', 0, files.length);
+      await libraryService.uploadStorageSong(
+        {
+          title,
+          bpm,
+          notes,
+          files,
+          onProgress: ({ current, total, label }) => ui.showLoading(label, current, total)
+        },
+        adminUid
+      );
+    }
+
+    adminSongForm.reset();
+    adminDialog.close();
+    ui.showToast('Band-Song zur geschützten Bibliothek hinzugefügt');
+  } catch (err) {
+    adminDialogError.textContent = err.message || 'Song konnte nicht gespeichert werden.';
+    adminDialogError.hidden = false;
+  } finally {
+    ui.hideLoading();
+    btnSubmitAdminSong.disabled = false;
+  }
+});
 
 // --- Engine Event Wiring ---
 engine.addEventListener('tracksloaded', (e) => {
@@ -28,13 +655,12 @@ engine.addEventListener('ended', () => {
   ui.syncAllState();
 });
 
-// --- File Loading & Drag-and-Drop ---
+// --- Local File Loading & Drag-and-Drop (Approved Only) ---
 const fileInput = document.getElementById('file-input');
 const dropzone = document.getElementById('dropzone');
-const loadView = document.getElementById('load-view');
 
 async function handleFileList(files) {
-  if (!files || !files.length) return;
+  if (!isApproved() || !files || !files.length) return;
   ui.hideError();
   try {
     ui.showLoading('Dekodiere Audio-Stems…', 0, files.length);
@@ -50,6 +676,7 @@ async function handleFileList(files) {
 }
 
 document.getElementById('btn-pick-files').addEventListener('click', () => {
+  if (!isApproved()) return;
   fileInput.click();
 });
 
@@ -59,12 +686,12 @@ fileInput.addEventListener('change', () => {
 
 dropzone.addEventListener('dragenter', (e) => {
   e.preventDefault();
-  dropzone.classList.add('is-dragover');
+  if (isApproved()) dropzone.classList.add('is-dragover');
 });
 
 dropzone.addEventListener('dragover', (e) => {
   e.preventDefault();
-  dropzone.classList.add('is-dragover');
+  if (isApproved()) dropzone.classList.add('is-dragover');
 });
 
 dropzone.addEventListener('dragleave', (e) => {
@@ -76,12 +703,11 @@ dropzone.addEventListener('dragleave', (e) => {
 dropzone.addEventListener('drop', (e) => {
   e.preventDefault();
   dropzone.classList.remove('is-dragover');
-  if (e.dataTransfer?.files?.length) {
+  if (isApproved() && e.dataTransfer?.files?.length) {
     handleFileList(e.dataTransfer.files);
   }
 });
 
-// Prevent browser from opening dropped audio files outside the dropzone
 window.addEventListener('dragover', (e) => {
   e.preventDefault();
 });
@@ -89,13 +715,14 @@ window.addEventListener('dragover', (e) => {
 window.addEventListener('drop', (e) => {
   e.preventDefault();
   dropzone.classList.remove('is-dragover');
-  if (!loadView.hidden && e.dataTransfer?.files?.length && e.target !== dropzone) {
+  if (isApproved() && !loadView.hidden && e.dataTransfer?.files?.length && e.target !== dropzone) {
     handleFileList(e.dataTransfer.files);
   }
 });
 
 // --- Demo Stems Generator ---
 document.getElementById('btn-load-demo').addEventListener('click', async () => {
+  if (!isApproved()) return;
   ui.hideError();
   try {
     ui.showLoading('Erzeuge Demo-Stems (120 BPM)…', 1, 1);
@@ -112,22 +739,22 @@ document.getElementById('btn-load-demo').addEventListener('click', async () => {
 
 // --- Transport & Header Controls ---
 document.getElementById('btn-play-pause').addEventListener('click', () => {
-  if (engine.isPlaying) {
-    engine.pause();
-  } else {
-    engine.play();
-  }
+  if (!isApproved()) return;
+  if (engine.isPlaying) engine.pause();
+  else engine.play();
 });
 
 document.getElementById('btn-stop').addEventListener('click', () => {
+  if (!isApproved()) return;
   engine.stop();
 });
 
 document.getElementById('btn-loop-a').addEventListener('click', () => {
-  engine.setLoopA();
+  if (isApproved()) engine.setLoopA();
 });
 
 document.getElementById('btn-loop-b').addEventListener('click', () => {
+  if (!isApproved()) return;
   const ok = engine.setLoopB();
   if (!ok) {
     ui.showToast('Punkt B muss mindestens 0,1 s hinter Punkt A liegen');
@@ -135,6 +762,7 @@ document.getElementById('btn-loop-b').addEventListener('click', () => {
 });
 
 document.getElementById('btn-loop-toggle').addEventListener('click', () => {
+  if (!isApproved()) return;
   const ok = engine.toggleLoop();
   if (!ok) {
     ui.showToast('Bitte zuerst Punkt A und Punkt B setzen');
@@ -142,14 +770,15 @@ document.getElementById('btn-loop-toggle').addEventListener('click', () => {
 });
 
 document.getElementById('btn-loop-clear').addEventListener('click', () => {
-  engine.clearLoop();
+  if (isApproved()) engine.clearLoop();
 });
 
 document.getElementById('btn-click-l-band-r').addEventListener('click', () => {
-  engine.setClickLBandR(!engine.clickLBandR);
+  if (isApproved()) engine.setClickLBandR(!engine.clickLBandR);
 });
 
 document.getElementById('btn-reset-mix').addEventListener('click', () => {
+  if (!isApproved()) return;
   engine.resetMix();
   ui.showToast('Mix zurückgesetzt');
 });
@@ -167,7 +796,7 @@ document.getElementById('btn-reset').addEventListener('click', async () => {
 });
 
 document.getElementById('btn-share-link').addEventListener('click', async () => {
-  if (!engine.manifestUrl) return;
+  if (!isApproved() || !engine.manifestUrl) return;
   const shareUrl = new URL(window.location.href);
   shareUrl.search = '';
   shareUrl.searchParams.set('manifest', engine.manifestUrl);
@@ -182,7 +811,6 @@ document.getElementById('btn-share-link').addEventListener('click', async () => 
 });
 
 // --- URL & JSON Manifest Dialog ---
-const urlDialog = document.getElementById('url-dialog');
 const tabManifest = document.getElementById('tab-manifest');
 const tabUrls = document.getElementById('tab-urls');
 const panelManifest = document.getElementById('panel-manifest');
@@ -206,6 +834,7 @@ function switchUrlTab(mode) {
 }
 
 function openUrlDialog() {
+  if (!isApproved()) return;
   urlDialogError.hidden = true;
   urlDialog.showModal();
 }
@@ -216,23 +845,6 @@ document.getElementById('btn-open-url-dialog').addEventListener('click', openUrl
 document.getElementById('btn-load-url-start').addEventListener('click', openUrlDialog);
 document.getElementById('btn-close-url-dialog').addEventListener('click', () => urlDialog.close());
 document.getElementById('btn-cancel-url-dialog').addEventListener('click', () => urlDialog.close());
-
-function parseManualUrlLines(raw) {
-  const lines = raw
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-
-  return lines.map((line, idx) => {
-    const pipeIdx = line.indexOf('|');
-    if (pipeIdx !== -1) {
-      const name = line.slice(0, pipeIdx).trim();
-      const url = line.slice(pipeIdx + 1).trim();
-      return { name: name || `Spur ${idx + 1}`, url };
-    }
-    return { url: line };
-  });
-}
 
 async function loadFromManifestUrl(manifestUrl) {
   ui.hideError();
@@ -294,6 +906,7 @@ function clearManifestQueryParam() {
 
 document.getElementById('url-form').addEventListener('submit', async (e) => {
   e.preventDefault();
+  if (!isApproved()) return;
   urlDialogError.hidden = true;
 
   try {
@@ -336,13 +949,11 @@ document.getElementById('url-form').addEventListener('submit', async (e) => {
   }
 });
 
-// --- Keyboard Shortcuts ---
+// --- Keyboard Shortcuts (Approved & Active Player Only) ---
 document.addEventListener('keydown', (e) => {
-  if (urlDialog.open || !engine.tracks.length) return;
+  if (!isApproved() || urlDialog.open || adminDialog.open || !engine.tracks.length) return;
   const tag = document.activeElement?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
-    // Allow Space/Arrow keys on range sliders only when focused on slider, except Space should still work?
-    // Keep ArrowLeft/ArrowRight working natively on range inputs when focused!
     if (tag === 'INPUT' && document.activeElement.type === 'range' && e.code !== 'Space') {
       return;
     }
@@ -384,8 +995,8 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// --- Auto-Load Share Link (?manifest=...) ---
-(async () => {
+async function maybeAutoLoadManifestFromUrl() {
+  if (!isApproved()) return;
   const params = new URLSearchParams(window.location.search);
   const manifestParam = params.get('manifest');
   if (!manifestParam) return;
@@ -398,4 +1009,4 @@ document.addEventListener('keydown', (e) => {
   } finally {
     ui.hideLoading();
   }
-})();
+}

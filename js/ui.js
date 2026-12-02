@@ -98,24 +98,25 @@ export class UIController {
   }
 
   _setupDialogLightDismissFallback() {
-    const dialog = this.els.urlDialog;
-    if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return;
+    if ('closedBy' in HTMLDialogElement.prototype) return;
 
-    const outside = (e) => {
+    const outside = (e, dialog) => {
       const r = dialog.getBoundingClientRect();
       return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
     };
 
-    let pressedOutside = false;
-    dialog.addEventListener('pointerdown', (e) => {
-      pressedOutside = outside(e);
-    });
-    dialog.addEventListener('pointerup', (e) => {
-      if (pressedOutside && outside(e)) {
-        dialog.close();
-      }
-      pressedOutside = false;
-    });
+    for (const dialog of document.querySelectorAll('dialog.modal-dialog[closedby="any"]')) {
+      let pressedOutside = false;
+      dialog.addEventListener('pointerdown', (e) => {
+        pressedOutside = outside(e, dialog);
+      });
+      dialog.addEventListener('pointerup', (e) => {
+        if (pressedOutside && outside(e, dialog)) {
+          dialog.close();
+        }
+        pressedOutside = false;
+      });
+    }
   }
 
   _bindMasterControls() {

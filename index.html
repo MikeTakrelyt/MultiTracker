@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#0b0e14">
-  <title>MultiTracker – Multitrack Stem Player</title>
+  <title>MultiTracker – Geschützter Multitrack Stem Player</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e14'/%3E%3Crect x='12' y='18' width='8' height='28' rx='3' fill='%2338bdf8'/%3E%3Crect x='28' y='10' width='8' height='44' rx='3' fill='%2322c55e'/%3E%3Crect x='44' y='24' width='8' height='22' rx='3' fill='%23f59e0b'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="./css/styles.css">
   <script type="module" src="./js/app.js"></script>
@@ -18,49 +18,75 @@
         </div>
         <div class="brand-text">
           <span class="brand-title">MultiTracker</span>
-          <span class="brand-subtitle">Web Audio Stem Player</span>
+          <span class="brand-subtitle">Geschützter Web Audio Stem Player</span>
         </div>
         <span id="song-title-badge" class="song-badge" hidden></span>
       </div>
 
-      <div class="topbar-actions">
-        <button
-          type="button"
-          id="btn-click-l-band-r"
-          class="btn btn-mode"
-          aria-pressed="false"
-          disabled
-          title="Click-Spur(en) hart nach Links (In-Ear/Drummer), alle anderen Spuren hart nach Rechts (PA/Band) [Taste C]"
-        >
-          <span class="mode-dot" aria-hidden="true"></span>
-          <span>Click L / Band R</span>
-        </button>
+      <div class="topbar-right">
+        <div id="player-topbar-actions" class="topbar-actions" hidden>
+          <button
+            type="button"
+            id="btn-click-l-band-r"
+            class="btn btn-mode"
+            aria-pressed="false"
+            disabled
+            title="Click-Spur(en) hart nach Links (In-Ear/Drummer), alle anderen Spuren hart nach Rechts (PA/Band) [Taste C]"
+          >
+            <span class="mode-dot" aria-hidden="true"></span>
+            <span>Click L / Band R</span>
+          </button>
 
-        <button
-          type="button"
-          id="btn-share-link"
-          class="btn btn-ghost"
-          hidden
-          title="Share-Link mit diesem Song-Manifest kopieren"
-        >
-          Link teilen
-        </button>
+          <button
+            type="button"
+            id="btn-share-link"
+            class="btn btn-ghost"
+            hidden
+            title="Share-Link mit diesem Song-Manifest kopieren"
+          >
+            Link teilen
+          </button>
 
-        <button type="button" id="btn-open-url-dialog" class="btn btn-secondary">
-          URL laden
-        </button>
+          <button type="button" id="btn-open-url-dialog" class="btn btn-secondary">
+            URL laden
+          </button>
 
-        <button
-          type="button"
-          id="btn-reset"
-          class="btn btn-danger"
-          disabled
-          title="Wiedergabe stoppen, Buffer trennen und zurück zur Dropzone"
-        >
-          Reset
-        </button>
+          <button
+            type="button"
+            id="btn-reset"
+            class="btn btn-danger"
+            disabled
+            title="Wiedergabe stoppen, Buffer trennen und zurück zur Übersicht"
+          >
+            Reset
+          </button>
+        </div>
+
+        <div id="user-topbar-actions" class="user-topbar-actions" hidden>
+          <div class="user-chip">
+            <span id="user-display-label" class="user-chip-name"></span>
+            <span id="user-admin-pill" class="role-pill" hidden>Admin</span>
+          </div>
+          <button type="button" id="btn-open-admin" class="btn btn-accent btn-sm" hidden>
+            Admin
+          </button>
+          <button type="button" id="btn-logout" class="btn btn-ghost btn-sm">
+            Abmelden
+          </button>
+        </div>
       </div>
     </header>
+
+    <div id="setup-warning-banner" class="warning-banner" role="status" hidden>
+      <div>
+        <strong>Firebase-Regel-Hinweis:</strong>
+        <span>
+          Die Collections <code>mt_users</code> und <code>mt_songs</code> sind in den Firestore-Regeln von
+          <code>unserrezeptbuch-ce759</code> noch nicht freigegeben. Bitte füge den Inhalt aus
+          <code>firestore.rules</code> in der Firebase Console zu deinen bestehenden Regeln hinzu (ohne UnserRezeptbuch zu überschreiben).
+        </span>
+      </div>
+    </div>
 
     <div id="loading-banner" class="loading-banner" hidden aria-live="polite">
       <div class="loading-row">
@@ -74,61 +100,177 @@
 
     <div id="error-banner" class="error-banner" role="alert" hidden>
       <div class="error-content">
-        <strong>Fehler beim Laden:</strong>
+        <strong>Fehler:</strong>
         <span id="error-message"></span>
       </div>
       <button type="button" id="btn-dismiss-error" class="btn btn-ghost btn-sm" aria-label="Fehlermeldung schließen">✕</button>
     </div>
 
     <main class="main-stage">
-      <!-- Start / Dropzone View -->
-      <section id="load-view" class="load-view" aria-label="Stems laden">
-        <div id="dropzone" class="dropzone" tabindex="0">
-          <div class="dropzone-icon" aria-hidden="true">
-            <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M9 18V5l12-2v13"/>
-              <circle cx="6" cy="18" r="3"/>
-              <circle cx="18" cy="16" r="3"/>
-            </svg>
+      <!-- Auth Loading Gate -->
+      <section id="auth-loading-view" class="gate-view" aria-label="Anmeldestatus wird geprüft">
+        <div class="gate-card gate-card-compact">
+          <div class="spinner" aria-hidden="true"></div>
+          <p class="gate-muted">Zugang wird geprüft…</p>
+        </div>
+      </section>
+
+      <!-- Login / Registration View -->
+      <section id="auth-view" class="gate-view" hidden aria-label="Anmeldung und Registrierung">
+        <div class="gate-card">
+          <div class="gate-header">
+            <span class="lock-badge">Geschützter Band-Bereich</span>
+            <h1>Bei MultiTracker anmelden</h1>
+            <p class="gate-muted">
+              Zugriff auf Stems und Player ist nur für registrierte und vom Admin freigeschaltete Bandmitglieder möglich.
+            </p>
           </div>
-          <h1>Multitrack-Stems laden</h1>
-          <p class="dropzone-lead">
-            Audio-Dateien (<strong>MP3, WAV, OGG/Opus, FLAC, M4A</strong>) hierher ziehen oder auswählen.
-            Alle Spuren laufen über einen gemeinsamen <code>AudioContext</code> samplegenau synchron.
-          </p>
 
-          <input
-            type="file"
-            id="file-input"
-            class="sr-only"
-            multiple
-            accept="audio/*,.mp3,.wav,.ogg,.opus,.flac,.m4a"
-          >
-
-          <div class="dropzone-buttons">
-            <button type="button" id="btn-pick-files" class="btn btn-primary btn-lg">
-              Dateien auswählen
+          <div class="dialog-tabs auth-tabs" role="tablist" aria-label="Anmelden oder Registrieren">
+            <button type="button" id="tab-auth-login" class="tab-btn is-active" role="tab" aria-selected="true" aria-controls="panel-auth-form">
+              Anmelden
             </button>
-            <button type="button" id="btn-load-demo" class="btn btn-accent btn-lg">
-              Demo-Stems laden
-            </button>
-            <button type="button" id="btn-load-url-start" class="btn btn-secondary btn-lg">
-              Aus URL / Manifest laden
+            <button type="button" id="tab-auth-register" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-auth-form">
+              Registrieren
             </button>
           </div>
 
-          <div class="dropzone-hints">
-            <div class="hint-chip">
-              <strong>REAPER-Tipp:</strong> Stems mit gleicher Startzeit (<code>00:00</code>) rendern; Spur mit „Click“ im Namen wird automatisch als Click erkannt.
+          <form id="auth-form" class="auth-form">
+            <div id="auth-name-group" hidden>
+              <label for="auth-name" class="field-label">Name / Instrument</label>
+              <input type="text" id="auth-name" class="text-input" placeholder="z. B. Max (Drums)" autocomplete="name" maxlength="80">
             </div>
-            <div class="hint-chip">
-              <strong>Proberaum:</strong> „Click L / Band R“ trennt Click (Links) und Band (Rechts) für In-Ear &amp; PA.
+
+            <div>
+              <label for="auth-email" class="field-label">E-Mail-Adresse</label>
+              <input type="email" id="auth-email" class="text-input" placeholder="name@beispiel.de" autocomplete="email" required>
+            </div>
+
+            <div>
+              <label for="auth-password" class="field-label">Passwort</label>
+              <input type="password" id="auth-password" class="text-input" placeholder="Mindestens 6 Zeichen" autocomplete="current-password" minlength="6" required>
+            </div>
+
+            <div class="auth-meta-row">
+              <button type="button" id="btn-forgot-password" class="btn-link">
+                Passwort vergessen?
+              </button>
+            </div>
+
+            <p id="auth-error" class="dialog-error" role="alert" hidden></p>
+            <p id="auth-info" class="dialog-info" role="status" hidden></p>
+
+            <button type="submit" id="btn-auth-submit" class="btn btn-primary btn-lg btn-block">
+              Anmelden
+            </button>
+          </form>
+
+          <div class="auth-divider"><span>oder</span></div>
+
+          <button type="button" id="btn-google-signin" class="btn btn-secondary btn-lg btn-block">
+            Mit Google anmelden
+          </button>
+        </div>
+      </section>
+
+      <!-- Pending / Rejected Approval Gate -->
+      <section id="pending-view" class="gate-view" hidden aria-label="Freigabe ausstehend">
+        <div class="gate-card">
+          <div class="gate-header">
+            <span id="pending-badge" class="lock-badge is-pending">Wartet auf Freigabe</span>
+            <h1 id="pending-title">Konto noch nicht freigeschaltet</h1>
+            <p id="pending-text" class="gate-muted">
+              Dein Konto (<strong id="pending-email"></strong>) wurde registriert, wartet aber noch auf die Freischaltung durch den Band-Admin.
+              Sobald du freigeschaltet wirst, öffnet sich der Player automatisch.
+            </p>
+          </div>
+
+          <div id="pending-verify-box" class="cors-notice" hidden>
+            <strong>E-Mail noch nicht bestätigt:</strong>
+            Bitte klicke auf den Bestätigungslink in deinem Postfach (ggf. Spam-Ordner prüfen) und klicke danach auf „Status neu prüfen“.
+          </div>
+
+          <p id="pending-error" class="dialog-error" role="alert" hidden></p>
+
+          <div class="pending-actions">
+            <button type="button" id="btn-recheck-status" class="btn btn-primary">
+              Status neu prüfen
+            </button>
+            <button type="button" id="btn-resend-verify" class="btn btn-secondary" hidden>
+              Bestätigungs-E-Mail erneut senden
+            </button>
+            <button type="button" id="btn-pending-logout" class="btn btn-ghost">
+              Abmelden
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Start / Band Library + Dropzone View (Approved Members Only) -->
+      <section id="load-view" class="load-view" hidden aria-label="Band-Bibliothek und Stems laden">
+        <div class="start-stack">
+          <section id="band-library-card" class="library-card" aria-label="Geschützte Band-Songbibliothek">
+            <div class="library-header">
+              <div>
+                <h2>Band-Songbibliothek</h2>
+                <p class="library-sub">Geschützte Songs &amp; Backing Tracks für freigeschaltete Bandmitglieder</p>
+              </div>
+              <button type="button" id="btn-library-add-song" class="btn btn-accent btn-sm" hidden>
+                + Song hinzufügen
+              </button>
+            </div>
+            <div id="band-songs-list" class="band-songs-list">
+              <p class="library-empty">Lade Songbibliothek…</p>
+            </div>
+          </section>
+
+          <div id="dropzone" class="dropzone" tabindex="0">
+            <div class="dropzone-icon" aria-hidden="true">
+              <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 18V5l12-2v13"/>
+                <circle cx="6" cy="18" r="3"/>
+                <circle cx="18" cy="16" r="3"/>
+              </svg>
+            </div>
+            <h1>Lokale Stems oder Demo laden</h1>
+            <p class="dropzone-lead">
+              Audio-Dateien (<strong>MP3, WAV, OGG/Opus, FLAC, M4A</strong>) hierher ziehen oder auswählen.
+              Alle Spuren laufen über einen gemeinsamen <code>AudioContext</code> samplegenau synchron.
+            </p>
+
+            <input
+              type="file"
+              id="file-input"
+              class="sr-only"
+              multiple
+              accept="audio/*,.mp3,.wav,.ogg,.opus,.flac,.m4a"
+            >
+
+            <div class="dropzone-buttons">
+              <button type="button" id="btn-pick-files" class="btn btn-primary btn-lg">
+                Dateien auswählen
+              </button>
+              <button type="button" id="btn-load-demo" class="btn btn-accent btn-lg">
+                Demo-Stems laden
+              </button>
+              <button type="button" id="btn-load-url-start" class="btn btn-secondary btn-lg">
+                Aus URL / Manifest laden
+              </button>
+            </div>
+
+            <div class="dropzone-hints">
+              <div class="hint-chip">
+                <strong>REAPER-Tipp:</strong> Stems mit gleicher Startzeit (<code>00:00</code>) rendern; Spur mit „Click“ im Namen wird automatisch als Click erkannt.
+              </div>
+              <div class="hint-chip">
+                <strong>Proberaum:</strong> „Click L / Band R“ trennt Click (Links) und Band (Rechts) für In-Ear &amp; PA.
+              </div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- Active Player & Mixer View -->
+      <!-- Active Player & Mixer View (Approved Members Only) -->
       <section id="player-view" class="player-view" hidden aria-label="Multitrack Player und Mischpult">
         <section class="transport-panel" aria-label="Transport und Zeitleiste">
           <div class="transport-controls">
@@ -323,6 +465,91 @@
           <button type="submit" id="btn-submit-url-dialog" class="btn btn-primary">Stems laden</button>
         </div>
       </form>
+    </div>
+  </dialog>
+
+  <!-- Native Modal Dialog for Admin Management & Protected Songs -->
+  <dialog id="admin-dialog" class="modal-dialog modal-dialog-lg" closedby="any" aria-labelledby="admin-dialog-title">
+    <div class="dialog-card">
+      <div class="dialog-header">
+        <h1 id="admin-dialog-title">Band-Verwaltung (Admin)</h1>
+        <button type="button" id="btn-close-admin-dialog" class="btn btn-ghost btn-sm" aria-label="Admin-Dialog schließen">✕</button>
+      </div>
+
+      <div class="dialog-tabs" role="tablist" aria-label="Verwaltungsbereich">
+        <button type="button" id="tab-admin-users" class="tab-btn is-active" role="tab" aria-selected="true" aria-controls="panel-admin-users">
+          Mitglieder &amp; Freigaben
+        </button>
+        <button type="button" id="tab-admin-songs" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-admin-songs">
+          Band-Song hinzufügen
+        </button>
+      </div>
+
+      <div class="dialog-body">
+        <div id="panel-admin-users" class="tab-panel" role="tabpanel" aria-labelledby="tab-admin-users">
+          <p class="field-help">
+            Neue registrierte Nutzer starten im Status <strong>Wartet</strong> und erhalten erst nach deiner Freigabe Zugriff auf die Songbibliothek und Stems.
+          </p>
+          <div id="admin-users-list" class="admin-users-list"></div>
+        </div>
+
+        <form id="admin-song-form" class="tab-panel" role="tabpanel" aria-labelledby="tab-admin-songs" hidden>
+          <div class="form-row-2">
+            <div>
+              <label for="admin-song-title" class="field-label">Song-Titel</label>
+              <input type="text" id="admin-song-title" class="text-input" placeholder="z. B. Setlist 01 – Intro" maxlength="120" required>
+            </div>
+            <div>
+              <label for="admin-song-bpm" class="field-label">BPM (optional)</label>
+              <input type="number" id="admin-song-bpm" class="text-input" placeholder="120" min="20" max="350">
+            </div>
+          </div>
+
+          <label for="admin-song-notes" class="field-label">Notizen (optional)</label>
+          <input type="text" id="admin-song-notes" class="text-input" placeholder="z. B. Count-In 2 Takte, Tonart Am" maxlength="500">
+
+          <div class="source-switch" role="group" aria-label="Speicherort der Stems">
+            <button type="button" id="btn-song-mode-external" class="tab-btn is-active">
+              Externe Stem-URLs (Firestore)
+            </button>
+            <button type="button" id="btn-song-mode-storage" class="tab-btn">
+              Dateien hochladen (Firebase Storage)
+            </button>
+          </div>
+
+          <div id="admin-song-external-box">
+            <label for="admin-song-urls" class="field-label">Stem-URLs (eine pro Zeile, optional <code>Spurname | URL</code>)</label>
+            <textarea
+              id="admin-song-urls"
+              class="textarea-input mono"
+              rows="5"
+              placeholder="01_Click | https://cdn.deine-band.de/song1/01_Click.ogg&#10;02_Drums | https://cdn.deine-band.de/song1/02_Drums.ogg"
+            ></textarea>
+            <p class="field-help">Funktioniert sofort kostenlos im Firebase-Spark-Tarif (mit CORS-Headern auf dem Audio-Host).</p>
+          </div>
+
+          <div id="admin-song-storage-box" hidden>
+            <label for="admin-song-files" class="field-label">Audio-Dateien auswählen</label>
+            <input
+              type="file"
+              id="admin-song-files"
+              class="text-input"
+              multiple
+              accept="audio/*,.mp3,.wav,.ogg,.opus,.flac,.m4a"
+            >
+            <p class="field-help">
+              Lädt die Stems direkt in den privaten Pfad <code>/mt_songs/</code> von Firebase Storage (setzt aktiviertes Firebase Storage voraus).
+            </p>
+          </div>
+
+          <p id="admin-dialog-error" class="dialog-error" role="alert" hidden></p>
+
+          <div class="dialog-actions">
+            <button type="button" id="btn-cancel-admin-dialog" class="btn btn-ghost">Schließen</button>
+            <button type="submit" id="btn-submit-admin-song" class="btn btn-primary">Song speichern</button>
+          </div>
+        </form>
+      </div>
     </div>
   </dialog>
 

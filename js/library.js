@@ -1,0 +1,258 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc
+} from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js';
+import {
+  deleteObject,
+  getBlob,
+  ref,
+  uploadBytesResumable
+} from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-storage.js';
+import { COLLECTIONS, STORAGE_ROOT, db, storage } from './firebase-config.js';
+
+const CLICK_NAME_REGEX = /click|klick|metronom|cue|count/i;
+
+/**
+ * Manages protected Band Song Library (`mt_songs`), private stem storage (`mt_songs/`),
+ * and admin member approvals (`mt_users`).
+ */
+export class LibraryService {
+  /**
+   * Subscribes to all protected band songs in Firestore.
+   * @param {(songs: Array<object>) => void} onUpdate
+   * @param {(err: Error) => void} [onError]
+   * @returns {() => void}
+   */
+  subscribeSongs(onUpdate, onError = () => {}) {
+    const q = query(collection(db, COLLECTIONS.SONGS), orderBy('createdAt', 'desc'));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const songs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        onUpdate(songs);
+      },
+      (err) => onError(err)
+    );
+  }
+
+  /**
+   * Subscribes to all registered member profiles (admin-only per security rules).
+   * @param {(users: Array<object>) => void} onUpdate
+   * @param {(err: Error) => void} [onError]
+   * @returns {() => void}
+   */
+  subscribeUsers(onUpdate, onError = () => {}) {
+    const q = query(collection(db, COLLECTIONS.USERS), orderBy('createdAt', 'desc'));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const users = snap.docs.map((d) => ({ uid: d.id, ...d.data() }));
+        onUpdate(users);
+      },
+      (err) => onError(err)
+    );
+  }
+
+  async updateUserAccess(uid, { status, role, displayName }) {
+    const userRef = doc(db, COLLECTIONS.USERS, uid);
+    const payload = { updatedAt: serverTimestamp() };
+    if (status) payload.status = status;
+    if (role) payload.role = role;
+    if (typeof displayName === 'string') payload.displayName = displayName.slice(0, 80);
+    await updateDoc(userRef, payload);
+  }
+
+  async deleteUserProfile(uid) {
+    await deleteDoc(doc(db, COLLECTIONS.USERS, uid));
+  }
+
+  /**
+   * Saves a song backed by external CORS-enabled stem URLs into Firestore `mt_songs`.
+   */
+  async createExternalSong({ title, bpm, notes, stems }, adminUid) {
+    const cleanTitle = (title || '').trim().slice(0, 120);
+    if (!cleanTitle) {
+      throw new Error('Bitte einen Song-Titel eingeben.');
+    }
+    if (!Array.isArray(stems) || !stems.length) {
+      throw new Error('Bitte mindestens eine gültige Stem-URL angeben.');
+    }
+
+    const songRef = doc(collection(db, COLLECTIONS.SONGS));
+    const parsedBpm = bpm ? Number(bpm) : null;
+    await setDoc(songRef, {
+      title: cleanTitle,
+      bpm: Number.isFinite(parsedBpm) && parsedBpm >= 20 && parsedBpm <= 350 ? parsedBpm : null,
+      notes: (notes || '').trim().slice(0, 500),
+      storageType: 'external',
+      stems: stems.slice(0, 32).map((s, idx) => ({
+        name: (s.name || `Spur ${idx + 1}`).trim().slice(0, 80),
+        url: s.url,
+        click: typeof s.click === 'boolean' ? s.click : CLICK_NAME_REGEX.test(s.name || '')
+      })),
+      createdBy: adminUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+    return songRef.id;
+  }
+
+  /**
+   * Uploads local stem files to private Firebase Storage (`/mt_songs/{songId}/{filename}`)
+   * and writes the song metadata document into Firestore `mt_songs`.
+   */
+  async uploadStorageSong({ title, bpm, notes, files, onProgress = () => {} }, adminUid) {
+    const cleanTitle = (title || '').trim().slice(0, 120);
+    if (!cleanTitle) {
+      throw new Error('Bitte einen Song-Titel eingeben.');
+    }
+
+    const sortedFiles = Array.from(files || [])
+      .filter((f) => f && f.size > 0)
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+
+    if (!sortedFiles.length) {
+      throw new Error('Bitte mindestens eine Audio-Datei auswählen.');
+    }
+    if (sortedFiles.length > 32) {
+      throw new Error('Maximal 32 Stems pro Song erlaubt.');
+    }
+
+    const songRef = doc(collection(db, COLLECTIONS.SONGS));
+    const songId = songRef.id;
+    const stems = [];
+    const anyRegexClick = sortedFiles.some((f) => CLICK_NAME_REGEX.test(f.name));
+
+    for (let i = 0; i < sortedFiles.length; i += 1) {
+      const file = sortedFiles[i];
+      const safeName = file.name.replace(/[^\w.\-() ]+/g, '_');
+      const storagePath = `${STORAGE_ROOT}/${songId}/${String(i + 1).padStart(2, '0')}_${safeName}`;
+      const fileRef = ref(storage, storagePath);
+
+      try {
+        await new Promise((resolve, reject) => {
+          const task = uploadBytesResumable(fileRef, file, {
+            contentType: file.type || 'application/octet-stream'
+          });
+          task.on(
+            'state_changed',
+            (snap) => {
+              const fileRatio = snap.totalBytes ? snap.bytesTransferred / snap.totalBytes : 0;
+              onProgress({
+                current: i + fileRatio,
+                total: sortedFiles.length,
+                label: `Upload: ${file.name}`
+              });
+            },
+            (err) => reject(err),
+            () => resolve()
+          );
+        });
+      } catch (err) {
+        const msg = err?.code === 'storage/unauthorized'
+          ? 'Firebase Storage Upload verweigert. Prüfe die Storage Rules (/mt_songs) oder nutze „Externe URLs“.'
+          : 'Firebase Storage ist noch nicht aktiviert oder blockiert den Upload. Du kannst in Firebase Storage aktivieren oder „Externe URLs“ verwenden.';
+        throw new Error(msg);
+      }
+
+      const stemName = file.name.replace(/\.[^.]+$/, '');
+      const isClick = anyRegexClick ? CLICK_NAME_REGEX.test(stemName) : i === 0;
+      stems.push({
+        name: stemName.slice(0, 80),
+        storagePath,
+        click: isClick
+      });
+    }
+
+    const parsedBpm = bpm ? Number(bpm) : null;
+    await setDoc(songRef, {
+      title: cleanTitle,
+      bpm: Number.isFinite(parsedBpm) && parsedBpm >= 20 && parsedBpm <= 350 ? parsedBpm : null,
+      notes: (notes || '').trim().slice(0, 500),
+      storageType: 'storage',
+      stems,
+      createdBy: adminUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+
+    return songId;
+  }
+
+  async deleteSong(song) {
+    if (!song?.id) return;
+    if (song.storageType === 'storage' && Array.isArray(song.stems)) {
+      await Promise.allSettled(
+        song.stems
+          .filter((s) => s.storagePath)
+          .map((s) => deleteObject(ref(storage, s.storagePath)))
+      );
+    }
+    await deleteDoc(doc(db, COLLECTIONS.SONGS, song.id));
+  }
+
+  /**
+   * Loads an approved Firestore song into the Web Audio engine.
+   * @param {object} song
+   * @param {import('./audio-engine.js').AudioEngine} engine
+   * @param {(info: {current: number, total: number, label: string}) => void} [onProgress]
+   */
+  async loadSongIntoEngine(song, engine, onProgress = () => {}) {
+    if (!song || !Array.isArray(song.stems) || !song.stems.length) {
+      throw new Error('Dieser Song enthält keine Stems.');
+    }
+
+    if (song.storageType === 'external') {
+      return engine.fetchAndDecodeUrls(song.stems, {
+        title: song.title,
+        manifestUrl: null,
+        onProgress
+      });
+    }
+
+    const ctx = await engine.ensureContext();
+    const decoded = [];
+
+    for (let i = 0; i < song.stems.length; i += 1) {
+      const stem = song.stems[i];
+      const label = stem.name || `Spur ${i + 1}`;
+      onProgress({ current: i + 1, total: song.stems.length, label });
+
+      let blob;
+      try {
+        blob = await getBlob(ref(storage, stem.storagePath));
+      } catch (err) {
+        if (err?.code === 'storage/unauthorized') {
+          throw new Error('Zugriff verweigert: Dein Konto ist nicht für diese Stems freigegeben.');
+        }
+        throw new Error(
+          `Stem „${label}“ konnte nicht aus Firebase Storage geladen werden (CORS oder Netzwerk prüfen).`
+        );
+      }
+
+      try {
+        const arrayBuffer = await blob.arrayBuffer();
+        const buffer = await ctx.decodeAudioData(arrayBuffer);
+        decoded.push({
+          name: label,
+          buffer,
+          click: typeof stem.click === 'boolean' ? stem.click : undefined
+        });
+      } catch {
+        throw new Error(`Stem „${label}“ konnte nicht dekodiert werden.`);
+      }
+    }
+
+    return engine.loadTracks(decoded, {
+      title: song.title,
+      manifestUrl: null
+    });
+  }
+}
