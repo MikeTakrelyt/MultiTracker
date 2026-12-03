@@ -978,7 +978,6 @@ const presetDialogError = document.getElementById('preset-dialog-error');
 const btnSubmitPresetDialog = document.getElementById('btn-submit-preset-dialog');
 
 let presetSaveScope = 'private'; // 'private' | 'band'
-let presetEditingId = null;
 
 function subscribePrivatePresetsForSong() {
   if (unsubPrivatePresets) {
@@ -1007,43 +1006,23 @@ function subscribePrivatePresetsForSong() {
 function openSavePresetDialog(scope) {
   if (!isApproved() || !engine.tracks.length) return;
   presetSaveScope = scope;
-  presetEditingId = null;
   presetDialogError.hidden = true;
 
-  const active = presetSelect.value;
   if (scope === 'band') {
     if (!currentAuth.isAdmin || !engine.bandSongId) return;
     presetDialogTitle.textContent = 'Band-Version für alle speichern';
     presetDialogDesc.textContent =
-      'Speichert Lautstärken, Mute/Solo, Panning, Click-Routing, Marker und BPM für alle Bandmitglieder auf diesem Song.';
+      'Speichert Lautstärken, Mute/Solo, Panning, Click-Routing, Marker und BPM für alle Bandmitglieder. Neuer Name = neue Version • Gleicher Name = bestehende aktualisieren.';
     presetDefaultWrap.hidden = false;
 
-    const existing = active.startsWith('band:')
-      ? engine.bandPresets.find((p) => `band:${p.id}` === active)
-      : null;
-    if (existing) {
-      presetEditingId = existing.id;
-      presetNameInput.value = existing.name;
-      presetIsDefaultCheckbox.checked = Boolean(existing.isDefault);
-    } else {
-      presetNameInput.value = engine.bandPresets.length ? '' : 'Band-Standard (Backing)';
-      presetIsDefaultCheckbox.checked = engine.bandPresets.length === 0;
-    }
+    presetNameInput.value = engine.bandPresets.length ? '' : 'Band-Standard (Backing)';
+    presetIsDefaultCheckbox.checked = engine.bandPresets.length === 0;
   } else {
     presetDialogTitle.textContent = 'Private Übungs-Version speichern';
     presetDialogDesc.textContent =
-      'Speichert deinen aktuellen Mix (Fader, Mute/Solo, Marker & BPM) nur für dein eigenes Konto zum Üben.';
+      'Speichert deinen aktuellen Mix (Fader, Mute/Solo, Marker & BPM) nur für dein Konto. Neuer Name = weitere Version in deiner Liste • Gleicher Name = bestehende aktualisieren.';
     presetDefaultWrap.hidden = true;
-
-    const existing = active.startsWith('private:')
-      ? ui.privatePresets.find((p) => `private:${p.id}` === active)
-      : null;
-    if (existing) {
-      presetEditingId = existing.id;
-      presetNameInput.value = existing.name;
-    } else {
-      presetNameInput.value = '';
-    }
+    presetNameInput.value = '';
   }
 
   presetDialog.showModal();
@@ -1097,7 +1076,11 @@ document.getElementById('preset-form').addEventListener('submit', async (e) => {
         throw new Error('Nur Admins können Band-Versionen speichern.');
       }
       const makeDefault = presetIsDefaultCheckbox.checked;
-      const presetId = presetEditingId || `bp-${Date.now()}`;
+      const matched = engine.bandPresets.find(
+        (p) => (p.name || '').trim().toLowerCase() === name.toLowerCase()
+      );
+      const presetId =
+        matched?.id || `bp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const nextList = engine.bandPresets
         .filter((p) => p.id !== presetId)
         .map((p) => (makeDefault ? { ...p, isDefault: false } : p));
@@ -1125,8 +1108,13 @@ document.getElementById('preset-form').addEventListener('submit', async (e) => {
       const songKey = engine.songId;
       const uid = currentAuth.user.uid;
       if (privatePresetsLocalOnly) {
-        const list = loadLocalPrivatePresets(songKey).filter((p) => p.id !== presetEditingId);
-        const newId = presetEditingId || `lp-${Date.now()}`;
+        const currentList = loadLocalPrivatePresets(songKey);
+        const matched = currentList.find(
+          (p) => (p.name || '').trim().toLowerCase() === name.toLowerCase()
+        );
+        const newId =
+          matched?.id || `lp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const list = currentList.filter((p) => p.id !== newId);
         list.unshift({ id: newId, songKey, songTitle: engine.songTitle, name, snapshot });
         saveLocalPrivatePresets(songKey, list);
         ui.setPrivatePresets(list);
@@ -1136,8 +1124,11 @@ document.getElementById('preset-form').addEventListener('submit', async (e) => {
         presetDialog.close();
         ui.showToast(`Lokal gespeichert („${name}“) – für Geräte-Sync mt_presets Rules ergänzen`);
       } else {
+        const matched = ui.privatePresets.find(
+          (p) => (p.name || '').trim().toLowerCase() === name.toLowerCase()
+        );
         const savedId = await libraryService.savePrivatePreset(uid, {
-          id: presetEditingId,
+          id: matched?.id || null,
           songKey,
           songTitle: engine.songTitle,
           name,
@@ -1151,7 +1142,10 @@ document.getElementById('preset-form').addEventListener('submit', async (e) => {
       }
     }
   } catch (err) {
-    presetDialogError.textContent = err.message || 'Version konnte nicht gespeichert werden.';
+    const isPerm = err?.code === 'permission-denied' || /permission/i.test(err?.message || '');
+    presetDialogError.textContent = isPerm
+      ? 'Keine Berechtigung in Firestore: Bitte ergänze in unserrezeptbuch-ce759 das Feld „bandPresets“ in mtIsValidSong (und die Subcollection mt_presets) aus firestore.rules und klicke auf „Veröffentlichen“.'
+      : err.message || 'Version konnte nicht gespeichert werden.';
     presetDialogError.hidden = false;
   } finally {
     btnSubmitPresetDialog.disabled = false;

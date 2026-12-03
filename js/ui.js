@@ -639,5 +639,8 @@ export class UIController {
       select.value.startsWith('private:') ||
       (this.isAdmin && select.value.startsWith('band:'));
     this.els.btnDeletePreset.disabled = !canDelete;
+    this.els.btnDeletePreset.textContent = select.value.startsWith('band:')
+      ? 'Band-Version löschen'
+      : 'Version löschen';
   }
 }
