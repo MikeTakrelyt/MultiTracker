@@ -1,10 +1,10 @@
-import { AudioEngine } from './audio-engine.js';
-import { AuthService } from './auth.js';
-import { ADMIN_EMAIL, R2_UPLOAD_WORKER_URL, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js';
-import { LibraryService } from './library.js';
-import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js';
-import { UIController, formatUreiOffset, syncRangeInput } from './ui.js';
-import { WaveformView } from './waveform.js';
+import { AudioEngine } from './audio-engine.js?v=20261203c';
+import { AuthService } from './auth.js?v=20261203c';
+import { ADMIN_EMAIL, R2_UPLOAD_WORKER_URL, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261203c';
+import { LibraryService } from './library.js?v=20261203c';
+import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261203c';
+import { UIController, formatUreiOffset, syncRangeInput } from './ui.js?v=20261203c';
+import { WaveformView } from './waveform.js?v=20261203c';
 
 const engine = new AudioEngine();
 const authService = new AuthService();

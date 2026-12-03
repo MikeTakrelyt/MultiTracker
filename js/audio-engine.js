@@ -1,5 +1,5 @@
-import { detectBpmFromTracks, roundBpm } from './bpm-detector.js';
-import { computeSongId, loadMix, saveMix } from './storage.js';
+import { detectBpmFromTracks, roundBpm } from './bpm-detector.js?v=20261203c';
+import { computeSongId, loadMix, saveMix } from './storage.js?v=20261203c';
 import {
   DEFAULT_UREI_CONFIG,
   computeUreiEventsInWindow,
@@ -7,7 +7,7 @@ import {
   detectFirstBeatOffset,
   loadUreiSampleBuffers,
   normalizeUreiConfig
-} from './urei-click.js';
+} from './urei-click.js?v=20261203c';
 
 const CLICK_NAME_REGEX = /click|klick|metronom|cue|count/i;
 const RAMP_TC = 0.012;
@@ -204,6 +204,7 @@ export class AudioEngine extends EventTarget {
     this.loopEnabled = false;
 
     this._playbackToken = 0;
+    this._playRequestSeq = 0;
     this._activeSources = [];
     this._scheduledLoop = null;
 
@@ -613,9 +614,12 @@ export class AudioEngine extends EventTarget {
    */
   async play(offset) {
     if (!this.tracks.length) return;
+    const reqSeq = ++this._playRequestSeq;
     await this.ensureContext();
+    if (reqSeq !== this._playRequestSeq) return;
     if (this.ureiClick.enabled && this._ureiSamplePromise) {
       await this._ureiSamplePromise;
+      if (reqSeq !== this._playRequestSeq) return;
     }
 
     this._stopActiveSources();
@@ -677,6 +681,7 @@ export class AudioEngine extends EventTarget {
   }
 
   pause() {
+    this._playRequestSeq += 1;
     if (!this.isPlaying) return;
     this.pauseOffset = this.getCurrentTime();
     this.baseOffset = this.pauseOffset;
@@ -687,6 +692,7 @@ export class AudioEngine extends EventTarget {
   }
 
   stop() {
+    this._playRequestSeq += 1;
     this.isPlaying = false;
     this.pauseOffset = 0;
     this.baseOffset = 0;
@@ -1399,7 +1405,8 @@ export class AudioEngine extends EventTarget {
       this._ureiTimer = null;
     }
     this._ureiLoopScheduledUntil = null;
-    for (const src of this._ureiActiveSources) {
+    for (const entry of this._ureiActiveSources) {
+      const src = entry.src || entry;
       src.onended = null;
       try {
         src.stop();
@@ -1452,10 +1459,11 @@ export class AudioEngine extends EventTarget {
       if (entry?.rate && entry.rate !== 1.0) {
         src.playbackRate.value = entry.rate;
       }
+      const activeEntry = { src, songTime: ev.time };
       src.connect(this.ureiGainNode);
-      this._ureiActiveSources.add(src);
+      this._ureiActiveSources.add(activeEntry);
       src.onended = () => {
-        this._ureiActiveSources.delete(src);
+        this._ureiActiveSources.delete(activeEntry);
         try {
           src.disconnect();
         } catch {
@@ -1472,6 +1480,24 @@ export class AudioEngine extends EventTarget {
     }
 
     const pos = this.getCurrentTime();
+    if (this.isClickAutoEffective() && !this.isClickAutoActiveAt(pos)) {
+      for (const entry of Array.from(this._ureiActiveSources)) {
+        if (!this.isClickAutoActiveAt(entry.songTime)) {
+          entry.src.onended = null;
+          try {
+            entry.src.stop();
+          } catch {
+            // Ignore already-stopped source errors.
+          }
+          try {
+            entry.src.disconnect();
+          } catch {
+            // Ignore disconnect errors.
+          }
+          this._ureiActiveSources.delete(entry);
+        }
+      }
+    }
     const lookaheadEnd = pos + UREI_LOOKAHEAD_SEC;
 
     if (this.isLoopActive()) {
@@ -1862,6 +1888,7 @@ export class AudioEngine extends EventTarget {
    * resets transport & loop state, and suspends the AudioContext.
    */
   async reset() {
+    this._playRequestSeq += 1;
     this._teardownTracks();
     this.songTitle = '';
     this.manifestUrl = null;

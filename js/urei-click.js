@@ -1,7 +1,7 @@
 const DRUM_NAME_REGEX = /drum|schlagzeug|perc|kick|snare|beat|kit/i;
 const VALID_BEATS_PER_BAR = new Set([0, 3, 4, 6]);
 
-export const UREI_SAMPLE_URL = './assets/urei-click.wav';
+export const UREI_SAMPLE_URL = './assets/urei-click.wav?v=20261203c';
 
 export const DEFAULT_UREI_CONFIG = Object.freeze({
   enabled: false,

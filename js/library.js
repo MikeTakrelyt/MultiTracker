@@ -16,7 +16,7 @@ import {
   ref,
   uploadBytesResumable
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-storage.js';
-import { stemNameFromUrl } from './audio-engine.js';
+import { stemNameFromUrl } from './audio-engine.js?v=20261203c';
 import {
   COLLECTIONS,
   R2_PUBLIC_BASE_URL,
@@ -25,7 +25,7 @@ import {
   db,
   getR2UploadWorkerUrl,
   storage
-} from './firebase-config.js';
+} from './firebase-config.js?v=20261203c';
 
 const CLICK_NAME_REGEX = /click|klick|metronom|cue|count/i;
 
