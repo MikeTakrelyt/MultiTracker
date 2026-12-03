@@ -1083,6 +1083,7 @@ export class AudioEngine extends EventTarget {
   setClickAutoEnabled(enabled) {
     this.clickAutoEnabled = Boolean(enabled);
     this._rescheduleClickAutomationLive();
+    this._rescheduleUreiLive();
     this._persistMix();
     this.dispatchEvent(new CustomEvent('statechange'));
   }
@@ -1104,6 +1105,7 @@ export class AudioEngine extends EventTarget {
       this.clickAutoEnabled = true;
     }
     this._rescheduleClickAutomationLive();
+    this._rescheduleUreiLive();
     this._persistMix();
     this.dispatchEvent(new CustomEvent('statechange'));
     return cue;
@@ -1118,6 +1120,7 @@ export class AudioEngine extends EventTarget {
     this.clickCues = normalizeClickCues([...withoutNear, updated], this.duration);
     this.selectedClickCueId = updated.id;
     this._rescheduleClickAutomationLive();
+    this._rescheduleUreiLive();
     this._persistMix();
     this.dispatchEvent(new CustomEvent('statechange'));
     return updated;
@@ -1131,6 +1134,7 @@ export class AudioEngine extends EventTarget {
       this.selectedClickCueId = null;
     }
     this._rescheduleClickAutomationLive();
+    this._rescheduleUreiLive();
     this._persistMix();
     this.dispatchEvent(new CustomEvent('statechange'));
     return true;
@@ -1178,25 +1182,35 @@ export class AudioEngine extends EventTarget {
     cancelTime,
     effectiveStartWhen,
     autoEffective,
-    fadeSec
+    fadeSec,
+    rampInitial
   ) {
     param.cancelScheduledValues(cancelTime);
 
     if (!isClickTarget || !autoEffective) {
-      if (effectiveStartWhen <= now + 0.002 && param.value !== 1.0) {
+      if (rampInitial && effectiveStartWhen <= now + 0.002 && param.value !== 1.0) {
         param.setValueAtTime(param.value, effectiveStartWhen);
         param.linearRampToValueAtTime(1.0, effectiveStartWhen + CLICK_AUTO_FADE_SEC);
       } else {
+        if (!rampInitial && cancelTime <= now + 0.002) {
+          param.setValueAtTime(1.0, now);
+        }
         param.setValueAtTime(1.0, effectiveStartWhen);
       }
       return;
     }
 
     const initialVal = isClickActiveAt(this.clickCues, startOffset) ? 1.0 : 0.0;
-    if (effectiveStartWhen <= now + 0.002 && param.value !== initialVal) {
+    let lastScheduledTime = effectiveStartWhen;
+    if (rampInitial && effectiveStartWhen <= now + 0.002 && param.value !== initialVal) {
       param.setValueAtTime(param.value, effectiveStartWhen);
-      param.linearRampToValueAtTime(initialVal, effectiveStartWhen + fadeSec);
+      const initRampEnd = effectiveStartWhen + fadeSec;
+      param.linearRampToValueAtTime(initialVal, initRampEnd);
+      lastScheduledTime = initRampEnd;
     } else {
+      if (!rampInitial && cancelTime <= now + 0.002) {
+        param.setValueAtTime(initialVal, now);
+      }
       param.setValueAtTime(initialVal, effectiveStartWhen);
     }
 
@@ -1210,11 +1224,21 @@ export class AudioEngine extends EventTarget {
       const cueWhen = startWhen + (cue.time - startOffset);
       if (cueWhen <= now) {
         param.setValueAtTime(nextVal, now);
+        lastScheduledTime = Math.max(lastScheduledTime, now);
+      } else if (nextVal === 1.0) {
+        // ClickOn fade-in finishes cleanly by cueWhen so Beat 1 hits crisp at full level
+        const rampStart = Math.max(effectiveStartWhen, lastScheduledTime + 0.001, cueWhen - 0.004);
+        const rampEnd = Math.max(rampStart + 0.001, cueWhen);
+        param.setValueAtTime(curVal, rampStart);
+        param.linearRampToValueAtTime(1.0, rampEnd);
+        lastScheduledTime = rampEnd;
       } else {
-        const anchorWhen = Math.max(effectiveStartWhen, cueWhen);
+        const anchorWhen = Math.max(effectiveStartWhen, lastScheduledTime + 0.001, cueWhen);
         const rampEnd = Math.min(anchorWhen + CLICK_AUTO_FADE_SEC, startWhen + (endSongTime - startOffset));
+        const safeEnd = Math.max(anchorWhen + 0.001, rampEnd);
         param.setValueAtTime(curVal, anchorWhen);
-        param.linearRampToValueAtTime(nextVal, Math.max(anchorWhen + 0.001, rampEnd));
+        param.linearRampToValueAtTime(0.0, safeEnd);
+        lastScheduledTime = safeEnd;
       }
       curVal = nextVal;
     }
@@ -1245,7 +1269,8 @@ export class AudioEngine extends EventTarget {
         cancelTime,
         effectiveStartWhen,
         autoEffective,
-        fadeSec
+        fadeSec,
+        rampInitial
       );
     }
 
@@ -1260,7 +1285,8 @@ export class AudioEngine extends EventTarget {
         cancelTime,
         effectiveStartWhen,
         autoEffective,
-        fadeSec
+        fadeSec,
+        rampInitial
       );
     }
   }
@@ -1403,6 +1429,7 @@ export class AudioEngine extends EventTarget {
 
     const now = this.ctx.currentTime;
     for (const ev of events) {
+      if (!this.isClickAutoActiveAt(ev.time)) continue;
       const when = refCtxTime + (ev.time - refSongOffset);
       if (when < now - 0.005) continue;
       const buf = this._ureiBuffers[ev.type] || this._ureiBuffers.normal;

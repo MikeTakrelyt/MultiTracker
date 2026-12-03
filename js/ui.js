@@ -627,6 +627,7 @@ export class UIController {
     this.els.btnMoveClickCueHere.disabled = true;
     this.els.btnDeleteClickCue.disabled = true;
 
+    this.els.btnUreiToggle.classList.remove('is-auto-muted');
     this.els.btnUreiToggle.setAttribute('aria-pressed', 'false');
     this.els.ureiToggleLabel.textContent = 'AUS';
     this.els.ureiVolume.value = '80';
@@ -728,8 +729,9 @@ export class UIController {
       mode = this.engine.isClickAutoActiveAt(pos) ? 'on' : 'off';
     }
 
-    if (!force && this._lastAutoClickVisual === mode) return;
-    this._lastAutoClickVisual = mode;
+    const visualKey = `${mode}:${Boolean(this.engine.ureiClick?.enabled)}`;
+    if (!force && this._lastAutoClickVisual === visualKey) return;
+    this._lastAutoClickVisual = visualKey;
 
     const statusEl = this.els.clickAutoLiveStatus;
     statusEl.classList.remove('is-on', 'is-off', 'is-bypass');
@@ -747,6 +749,11 @@ export class UIController {
     }
 
     const autoMuted = mode === 'off';
+    const ureiEnabled = Boolean(this.engine.ureiClick?.enabled);
+    const ureiAutoMuted = Boolean(ureiEnabled && autoMuted);
+    this.els.btnUreiToggle.classList.toggle('is-auto-muted', ureiAutoMuted);
+    this.els.ureiToggleLabel.textContent = ureiAutoMuted ? 'AUTO AUS' : ureiEnabled ? 'AN' : 'AUS';
+
     for (const track of this.engine.tracks) {
       const refs = this.trackRefs.get(track.id);
       if (!refs) continue;
