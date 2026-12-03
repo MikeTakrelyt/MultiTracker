@@ -15,6 +15,20 @@ export function formatDb(linear) {
   return `${sign}${db.toFixed(1)} dB`;
 }
 
+/**
+ * Maps linear peak amplitude (0..1+) onto a logarithmic dBFS meter percentage (0..100).
+ * @param {number} linear
+ * @param {number} [minDb]
+ * @returns {number}
+ */
+export function linearToMeterPercent(linear, minDb = -48) {
+  if (!Number.isFinite(linear) || linear <= 0) return 0;
+  const db = 20 * Math.log10(linear);
+  if (db <= minDb) return 0;
+  if (db >= 0) return 100;
+  return Math.round(((db - minDb) / -minDb) * 100);
+}
+
 export function formatPan(pan) {
   if (Math.abs(pan) < 0.02) return 'C';
   const pct = Math.round(Math.abs(pan) * 100);
@@ -512,11 +526,11 @@ export class UIController {
   }
 
   _applyMeter(fillEl, holdEl, clipEl, state) {
-    const levelPct = Math.min(100, Math.round(state.peak * 100));
-    const holdPct = Math.min(99, Math.round(state.hold * 100));
+    const levelPct = linearToMeterPercent(state.peak);
+    const holdPct = Math.min(99, linearToMeterPercent(state.hold));
     fillEl.style.setProperty('--level', `${levelPct}%`);
     holdEl.style.setProperty('--hold', `${holdPct}%`);
-    holdEl.style.setProperty('--hold-opacity', state.hold > 0.01 ? '0.9' : '0');
+    holdEl.style.setProperty('--hold-opacity', holdPct > 0 ? '0.9' : '0');
     clipEl.classList.toggle('is-clipped', Boolean(state.clipped));
   }
 

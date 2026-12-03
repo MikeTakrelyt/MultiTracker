@@ -383,14 +383,21 @@ export class AudioEngine extends EventTarget {
       const gainNode = this.ctx.createGain();
       const autoGainNode = this.ctx.createGain();
       autoGainNode.gain.setValueAtTime(1.0, this.ctx.currentTime);
-      const analyserNode = this.ctx.createAnalyser();
-      analyserNode.fftSize = 1024;
       const pannerNode = this.ctx.createStereoPanner();
+      const meterSplitter = this.ctx.createChannelSplitter(2);
+      const analyserL = this.ctx.createAnalyser();
+      const analyserR = this.ctx.createAnalyser();
+      analyserL.fftSize = 1024;
+      analyserR.fftSize = 1024;
 
       gainNode.connect(autoGainNode);
-      autoGainNode.connect(analyserNode);
-      analyserNode.connect(pannerNode);
+      autoGainNode.connect(pannerNode);
       pannerNode.connect(this.masterGain);
+
+      // Post-fader/post-automation stereo side-tap avoids (L+R)/2 mono downmix attenuation on panned stems
+      autoGainNode.connect(meterSplitter);
+      meterSplitter.connect(analyserL, 0);
+      meterSplitter.connect(analyserR, 1);
 
       const isClick = hasExplicitClick
         ? Boolean(item.click)
@@ -411,7 +418,9 @@ export class AudioEngine extends EventTarget {
         isClick,
         gainNode,
         autoGainNode,
-        analyserNode,
+        meterSplitter,
+        analyserL,
+        analyserR,
         pannerNode,
         meter: { peak: 0, hold: 0, holdUntil: 0, clipped: false }
       };
@@ -1407,23 +1416,18 @@ export class AudioEngine extends EventTarget {
     this._masterMeterState.r.hold = 0;
   }
 
-  _sampleAnalyser(analyser, state, nowMs) {
-    if (!analyser || !this.isPlaying) {
-      state.peak *= 0.82;
-      if (state.peak < 0.002) state.peak = 0;
-      if (nowMs > state.holdUntil) {
-        state.hold = Math.max(state.peak, state.hold * 0.92);
-      }
-      return state;
-    }
-
+  _readAnalyserMaxPeak(analyser) {
+    if (!analyser) return 0;
     analyser.getFloatTimeDomainData(this._meterBuf);
     let maxPeak = 0;
     for (let i = 0; i < this._meterBuf.length; i += 1) {
       const abs = Math.abs(this._meterBuf[i]);
       if (abs > maxPeak) maxPeak = abs;
     }
+    return maxPeak;
+  }
 
+  _updateMeterState(state, maxPeak, nowMs) {
     // Smooth visual fallback while snapping upward immediately on transients
     state.peak = maxPeak >= state.peak ? maxPeak : state.peak * 0.86 + maxPeak * 0.14;
     if (maxPeak >= 0.99) {
@@ -1438,14 +1442,35 @@ export class AudioEngine extends EventTarget {
     return state;
   }
 
+  _sampleAnalyser(analyser, state, nowMs) {
+    if (!analyser || !this.isPlaying) {
+      state.peak *= 0.82;
+      if (state.peak < 0.002) state.peak = 0;
+      if (nowMs > state.holdUntil) {
+        state.hold = Math.max(state.peak, state.hold * 0.92);
+      }
+      return state;
+    }
+    const maxPeak = this._readAnalyserMaxPeak(analyser);
+    return this._updateMeterState(state, maxPeak, nowMs);
+  }
+
+  _sampleStereoAnalyser(analyserL, analyserR, state, nowMs) {
+    if (!analyserL || !analyserR || !this.isPlaying) {
+      return this._sampleAnalyser(null, state, nowMs);
+    }
+    const maxPeak = Math.max(this._readAnalyserMaxPeak(analyserL), this._readAnalyserMaxPeak(analyserR));
+    return this._updateMeterState(state, maxPeak, nowMs);
+  }
+
   /**
-   * Computes current post-fader peak & hold levels for each track and Master L/R.
+   * Computes current post-fader stereo peak & hold levels for each track and Master L/R.
    */
   getMeters() {
     const nowMs = performance.now();
     const tracks = this.tracks.map((t) => ({
       id: t.id,
-      ...this._sampleAnalyser(t.analyserNode, t.meter, nowMs)
+      ...this._sampleStereoAnalyser(t.analyserL, t.analyserR, t.meter, nowMs)
     }));
 
     const masterL = this._sampleAnalyser(this.masterAnalyserL, this._masterMeterState.l, nowMs);
@@ -1463,14 +1488,18 @@ export class AudioEngine extends EventTarget {
       try {
         track.gainNode.disconnect();
         track.autoGainNode?.disconnect();
-        track.analyserNode.disconnect();
+        track.meterSplitter?.disconnect();
+        track.analyserL?.disconnect();
+        track.analyserR?.disconnect();
         track.pannerNode.disconnect();
       } catch {
         // Ignore disconnect errors during cleanup.
       }
       track.gainNode = null;
       track.autoGainNode = null;
-      track.analyserNode = null;
+      track.meterSplitter = null;
+      track.analyserL = null;
+      track.analyserR = null;
       track.pannerNode = null;
       track.buffer = null;
     }

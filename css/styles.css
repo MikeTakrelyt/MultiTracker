@@ -1512,12 +1512,10 @@ input[type="range"].fader-input::-moz-range-thumb {
 
 .meter-fill {
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: var(--level, 0%);
-  background: linear-gradient(to top, #22c55e 0%, #22c55e 68%, #f59e0b 86%, #ef4444 100%);
-  will-change: height;
+  inset: 0;
+  background: linear-gradient(to top, #22c55e 0%, #22c55e 74%, #f59e0b 87%, #ef4444 96%, #ef4444 100%);
+  clip-path: inset(calc(100% - var(--level, 0%)) 0 0 0);
+  will-change: clip-path;
 }
 
 .meter-hold {
