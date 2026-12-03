@@ -27,6 +27,16 @@
         <div id="player-topbar-actions" class="topbar-actions" hidden>
           <button
             type="button"
+            id="btn-back-to-library"
+            class="btn btn-secondary"
+            hidden
+            title="Zurück zur Band-Songbibliothek und Dateiauswahl"
+          >
+            ← Songliste
+          </button>
+
+          <button
+            type="button"
             id="btn-click-l-band-r"
             class="btn btn-mode"
             aria-pressed="false"
@@ -302,6 +312,19 @@
               <span id="time-duration" class="time-total">00:00.0</span>
             </div>
 
+            <div id="bpm-controls" class="bpm-controls" role="group" aria-label="Tempo und BPM-Erkennung">
+              <div class="bpm-display mono" title="Erkannte oder eingestellte BPM">
+                <span id="bpm-value">--</span>
+                <span class="bpm-unit">BPM</span>
+                <span id="bpm-source" class="bpm-source-tag" hidden></span>
+              </div>
+              <button type="button" id="btn-bpm-half" class="btn btn-sm btn-ghost" disabled title="BPM halbieren (½×)">½×</button>
+              <button type="button" id="btn-bpm-double" class="btn btn-sm btn-ghost" disabled title="BPM verdoppeln (2×)">2×</button>
+              <button type="button" id="btn-bpm-tap" class="btn btn-sm btn-secondary" title="Tempo im Takt eintippen">Tap</button>
+              <button type="button" id="btn-bpm-detect" class="btn btn-sm btn-ghost" title="BPM automatisch aus Stems neu ermitteln">↻</button>
+              <button type="button" id="btn-save-band-bpm" class="btn btn-sm btn-accent" hidden title="BPM für alle Bandmitglieder speichern">BPM speichern</button>
+            </div>
+
             <div class="loop-controls" role="group" aria-label="A/B-Loop-Steuerung">
               <button type="button" id="btn-loop-a" class="btn btn-sm btn-loop" title="Loop-Startpunkt A an aktueller Position setzen">
                 A <span id="loop-a-time" class="loop-tag">--:--</span>
@@ -369,6 +392,26 @@
             <div class="markers-chips-row">
               <div id="markers-chips" class="markers-chips" role="list" aria-label="Gesetzte Song-Marker"></div>
               <span class="markers-hint">Klick = Springen &amp; markieren • Shift+Klick = Bereich (z. B. Verse → Chorus)</span>
+            </div>
+          </div>
+
+          <div id="presets-bar" class="presets-bar" aria-label="Mix-Versionen und Presets">
+            <div class="presets-select-group">
+              <label for="preset-select" class="presets-label">Version:</label>
+              <select id="preset-select" class="select-input preset-select" aria-label="Gespeicherte Mix-Version laden">
+                <option value="">Aktueller Mix (Auto-Speicher)</option>
+              </select>
+            </div>
+            <div class="presets-action-group">
+              <button type="button" id="btn-save-private-preset" class="btn btn-sm btn-secondary" title="Aktuellen Mix, Mute/Solo &amp; Marker privat für dein Konto speichern">
+                Privat speichern
+              </button>
+              <button type="button" id="btn-save-band-preset" class="btn btn-sm btn-accent" hidden title="Aktuellen Mix, Mute/Solo, Marker &amp; BPM für alle Bandmitglieder speichern">
+                Für alle speichern
+              </button>
+              <button type="button" id="btn-delete-preset" class="btn btn-sm btn-ghost" disabled title="Ausgewählte Version löschen">
+                Löschen
+              </button>
             </div>
           </div>
 
@@ -618,5 +661,44 @@
   </dialog>
 
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
+
+  <!-- Native Modal Dialog for Saving Band or Private Mix Versions -->
+  <dialog id="preset-dialog" class="modal-dialog" closedby="any" aria-labelledby="preset-dialog-title">
+    <div class="dialog-card">
+      <div class="dialog-header">
+        <h1 id="preset-dialog-title">Mix-Version speichern</h1>
+        <button type="button" id="btn-close-preset-dialog" class="btn btn-ghost btn-sm" aria-label="Dialog schließen">✕</button>
+      </div>
+
+      <form id="preset-form" class="dialog-body">
+        <p id="preset-dialog-desc" class="field-help"></p>
+
+        <div>
+          <label for="preset-name-input" class="field-label">Name der Version</label>
+          <input
+            type="text"
+            id="preset-name-input"
+            class="text-input"
+            placeholder="z. B. Backing Track Live oder Üben ohne Gitarre"
+            maxlength="60"
+            required
+            autofocus
+          >
+        </div>
+
+        <label id="preset-default-wrap" class="checkbox-row" hidden>
+          <input type="checkbox" id="preset-is-default-checkbox" checked>
+          <span>Als Band-Standard für alle beim Laden dieses Songs verwenden</span>
+        </label>
+
+        <p id="preset-dialog-error" class="dialog-error" role="alert" hidden></p>
+
+        <div class="dialog-actions">
+          <button type="button" id="btn-cancel-preset-dialog" class="btn btn-ghost">Abbrechen</button>
+          <button type="submit" id="btn-submit-preset-dialog" class="btn btn-primary">Version speichern</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
 </body>
 </html>

@@ -4,7 +4,7 @@ rules_version = '2';
 // Merge-Ready Cloud Firestore Security Rules — MultiTracker
 // =============================================================================
 // Target Firebase Project : unserrezeptbuch-ce759 (Standard `(default)` database)
-// Collections Managed     : mt_users, mt_songs
+// Collections Managed     : mt_users, mt_users/{uid}/mt_presets, mt_songs
 //
 // IMPORTANT MERGE INSTRUCTIONS:
 // MultiTracker shares the Firebase project `unserrezeptbuch-ce759` with an
@@ -43,7 +43,18 @@ rules_version = '2';
 //   - storageType : string (required, 'storage' | 'external')
 //   - stems       : list (required, 1..32 stem entries)
 //   - markers     : list (optional, max 64 marker objects)
+//   - bandPresets : list (optional, max 20 preset objects)
 //   - createdBy   : string (required, immutable, creator UID, 1..128 chars)
+//   - createdAt   : timestamp (required, immutable)
+//   - updatedAt   : timestamp (required)
+//
+// Subcollection: mt_users/{uid}/mt_presets
+// Document ID: {presetId}
+// Fields:
+//   - songKey     : string (required, immutable, 1..128 chars)
+//   - songTitle   : string (required, 0..120 chars)
+//   - name        : string (required, 1..60 chars)
+//   - snapshot    : map (required)
 //   - createdAt   : timestamp (required, immutable)
 //   - updatedAt   : timestamp (required)
 //
@@ -116,7 +127,7 @@ service cloud.firestore {
     }
 
     function mtIsValidSong(data) {
-      return mtHasOnlyAllowedFields(['title', 'bpm', 'notes', 'storageType', 'stems', 'markers', 'createdBy', 'createdAt', 'updatedAt'])
+      return mtHasOnlyAllowedFields(['title', 'bpm', 'notes', 'storageType', 'stems', 'markers', 'bandPresets', 'createdBy', 'createdAt', 'updatedAt'])
         && mtHasRequiredFields(['title', 'bpm', 'notes', 'storageType', 'stems', 'createdBy', 'createdAt', 'updatedAt'])
         && data.title is string
         && data.title.size() >= 1
@@ -132,9 +143,26 @@ service cloud.firestore {
         && data.stems.size() >= 1
         && data.stems.size() <= 32
         && (!('markers' in data) || (data.markers is list && data.markers.size() <= 64))
+        && (!('bandPresets' in data) || (data.bandPresets is list && data.bandPresets.size() <= 20))
         && data.createdBy is string
         && data.createdBy.size() >= 1
         && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function mtIsValidPrivatePreset(data) {
+      return mtHasOnlyAllowedFields(['songKey', 'songTitle', 'name', 'snapshot', 'createdAt', 'updatedAt'])
+        && mtHasRequiredFields(['songKey', 'songTitle', 'name', 'snapshot', 'createdAt', 'updatedAt'])
+        && data.songKey is string
+        && data.songKey.size() >= 1
+        && data.songKey.size() <= 128
+        && data.songTitle is string
+        && data.songTitle.size() <= 120
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 60
+        && data.snapshot is map
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -185,6 +213,23 @@ service cloud.firestore {
 
       // Admins may delete other user profiles, but cannot delete their own document.
       allow delete: if mtIsAdmin() && request.auth.uid != uid;
+
+      // =======================================================================
+      // Subcollection: mt_users/{uid}/mt_presets
+      // =======================================================================
+
+      match /mt_presets/{presetId} {
+        allow read: if mtIsApprovedMember() && request.auth.uid == uid;
+        allow create: if mtIsApprovedMember()
+          && request.auth.uid == uid
+          && mtIsValidPrivatePreset(request.resource.data);
+        allow update: if mtIsApprovedMember()
+          && request.auth.uid == uid
+          && mtIsValidPrivatePreset(request.resource.data)
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.songKey == resource.data.songKey;
+        allow delete: if mtIsApprovedMember() && request.auth.uid == uid;
+      }
     }
 
     // =========================================================================

@@ -7,7 +7,8 @@ import {
   query,
   serverTimestamp,
   setDoc,
-  updateDoc
+  updateDoc,
+  where
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js';
 import {
   deleteObject,
@@ -230,6 +231,99 @@ export class LibraryService {
   }
 
   /**
+   * Saves detected/edited BPM onto a protected Firestore `mt_songs` document (Admin only).
+   * @param {string} songId
+   * @param {number} bpm
+   */
+  async saveSongBpm(songId, bpm) {
+    if (!songId) return;
+    const parsed = Number(bpm);
+    if (!Number.isFinite(parsed) || parsed < 20 || parsed > 350) {
+      throw new Error('BPM muss zwischen 20 und 350 liegen.');
+    }
+    await updateDoc(doc(db, COLLECTIONS.SONGS, songId), {
+      bpm: parsed,
+      updatedAt: serverTimestamp()
+    });
+  }
+
+  /**
+   * Saves Band-wide mix presets (and optionally syncs default markers & BPM) on `mt_songs/{songId}`.
+   */
+  async saveBandPresets(songId, bandPresets, { markers = null, bpm = null } = {}) {
+    if (!songId) return;
+    const payload = {
+      bandPresets: (Array.isArray(bandPresets) ? bandPresets : []).slice(0, 20),
+      updatedAt: serverTimestamp()
+    };
+    if (Array.isArray(markers)) {
+      payload.markers = markers.slice(0, 64).map((m) => ({
+        id: String(m.id || ''),
+        label: String(m.label || 'Marker').trim().slice(0, 32),
+        time: Number(m.time) || 0,
+        color: String(m.color || '#38bdf8')
+      }));
+    }
+    if (typeof bpm === 'number' && Number.isFinite(bpm) && bpm >= 20 && bpm <= 350) {
+      payload.bpm = bpm;
+    }
+    await updateDoc(doc(db, COLLECTIONS.SONGS, songId), payload);
+  }
+
+  /**
+   * Subscribes to the signed-in user's private practice presets for a given songKey.
+   * Uses a single `where` filter and sorts client-side so no composite index is required.
+   */
+  subscribePrivatePresets(uid, songKey, onUpdate, onError = () => {}) {
+    if (!uid || !songKey) return () => {};
+    const q = query(
+      collection(db, COLLECTIONS.USERS, uid, 'mt_presets'),
+      where('songKey', '==', songKey)
+    );
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => (b.updatedAt?.toMillis?.() || 0) - (a.updatedAt?.toMillis?.() || 0));
+        onUpdate(list);
+      },
+      (err) => onError(err)
+    );
+  }
+
+  async savePrivatePreset(uid, { id = null, songKey, songTitle, name, snapshot }) {
+    if (!uid || !songKey) throw new Error('Nicht angemeldet.');
+    const cleanName = String(name || '').trim().slice(0, 60);
+    if (!cleanName) throw new Error('Bitte einen Versions-Namen eingeben.');
+
+    const colRef = collection(db, COLLECTIONS.USERS, uid, 'mt_presets');
+    const docRef = id ? doc(colRef, id) : doc(colRef);
+    const payload = {
+      songKey: String(songKey).slice(0, 128),
+      songTitle: String(songTitle || '').slice(0, 120),
+      name: cleanName,
+      snapshot,
+      updatedAt: serverTimestamp()
+    };
+
+    if (id) {
+      await updateDoc(docRef, payload);
+    } else {
+      await setDoc(docRef, {
+        ...payload,
+        createdAt: serverTimestamp()
+      });
+    }
+    return docRef.id;
+  }
+
+  async deletePrivatePreset(uid, presetId) {
+    if (!uid || !presetId) return;
+    await deleteDoc(doc(db, COLLECTIONS.USERS, uid, 'mt_presets', presetId));
+  }
+
+  /**
    * Loads an approved Firestore song into the Web Audio engine.
    * @param {object} song
    * @param {import('./audio-engine.js').AudioEngine} engine
@@ -241,6 +335,8 @@ export class LibraryService {
     }
 
     const defaultMarkers = Array.isArray(song.markers) ? song.markers : [];
+    const defaultBpm = typeof song.bpm === 'number' ? song.bpm : null;
+    const bandPresets = Array.isArray(song.bandPresets) ? song.bandPresets : [];
 
     if (song.storageType === 'external') {
       return engine.fetchAndDecodeUrls(song.stems, {
@@ -248,6 +344,8 @@ export class LibraryService {
         manifestUrl: null,
         bandSongId: song.id,
         defaultMarkers,
+        defaultBpm,
+        bandPresets,
         onProgress
       });
     }
@@ -289,7 +387,9 @@ export class LibraryService {
       title: song.title,
       manifestUrl: null,
       bandSongId: song.id,
-      defaultMarkers
+      defaultMarkers,
+      defaultBpm,
+      bandPresets
     });
   }
 }

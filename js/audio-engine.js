@@ -1,3 +1,4 @@
+import { detectBpmFromTracks, roundBpm } from './bpm-detector.js';
 import { computeSongId, loadMix, saveMix } from './storage.js';
 
 const CLICK_NAME_REGEX = /click|klick|metronom|cue|count/i;
@@ -63,6 +64,12 @@ export class AudioEngine extends EventTarget {
     this.bandSongId = null;
     this.songId = null;
     this.duration = 0;
+
+    this.bpm = null;
+    this.bpmSource = null;
+    this.bandSongBpm = null;
+    this.bandPresets = [];
+    this.activePresetKey = '';
 
     this.markers = [];
     this.selectedMarkerId = null;
@@ -226,7 +233,9 @@ export class AudioEngine extends EventTarget {
       title,
       manifestUrl: options.manifestUrl || null,
       bandSongId: options.bandSongId || null,
-      defaultMarkers: options.defaultMarkers || null
+      defaultMarkers: options.defaultMarkers || null,
+      defaultBpm: typeof options.defaultBpm === 'number' ? options.defaultBpm : null,
+      bandPresets: Array.isArray(options.bandPresets) ? options.bandPresets : []
     });
   }
 
@@ -253,6 +262,11 @@ export class AudioEngine extends EventTarget {
     this.loopA = null;
     this.loopB = null;
     this.loopEnabled = false;
+    this.bpm = null;
+    this.bpmSource = null;
+    this.bandSongBpm = typeof meta.defaultBpm === 'number' ? meta.defaultBpm : null;
+    this.bandPresets = Array.isArray(meta.bandPresets) ? meta.bandPresets : [];
+    this.activePresetKey = '';
     this.markers = [];
     this.selectedMarkerId = null;
     this.selectedRangeEndId = null;
@@ -304,17 +318,47 @@ export class AudioEngine extends EventTarget {
     });
 
     this.songId = computeSongId(this.tracks, this.manifestUrl);
+
+    // 1. Apply Band default preset if configured on the Firestore song
+    const defaultBandPreset = this.bandPresets.find((p) => p && p.isDefault && p.snapshot);
+    if (defaultBandPreset) {
+      this._applySnapshotData(defaultBandPreset.snapshot, { applyMarkers: true, applyBpm: true });
+      this.activePresetKey = `band:${defaultBandPreset.id}`;
+    }
+
+    // 2. Apply song-level default markers & BPM if not already set by band default preset
+    if (!this.markers.length && Array.isArray(meta.defaultMarkers)) {
+      this.markers = this._normalizeMarkers(meta.defaultMarkers);
+    }
+    if (this.bpm === null && typeof meta.defaultBpm === 'number') {
+      this.bpm = roundBpm(meta.defaultBpm);
+      this.bpmSource = this.bpm ? 'Band' : null;
+    }
+
+    // 3. Overlay user's local saved mix if present
     const saved = loadMix(this.songId);
     let restoredMix = false;
 
     if (saved) {
       restoredMix = this._applySavedMix(saved);
+      if (Array.isArray(saved.markers)) {
+        this.markers = this._normalizeMarkers(saved.markers);
+      }
+      if (typeof saved.bpm === 'number') {
+        const cleanBpm = roundBpm(saved.bpm);
+        if (cleanBpm) {
+          this.bpm = cleanBpm;
+          this.bpmSource = typeof saved.bpmSource === 'string' && saved.bpmSource ? saved.bpmSource : 'Manuell';
+        }
+      }
+      if (typeof saved.activePresetKey === 'string') {
+        this.activePresetKey = saved.activePresetKey;
+      }
     }
 
-    if (saved && Array.isArray(saved.markers)) {
-      this.markers = this._normalizeMarkers(saved.markers);
-    } else if (Array.isArray(meta.defaultMarkers)) {
-      this.markers = this._normalizeMarkers(meta.defaultMarkers);
+    // 4. Auto-detect BPM from Click -> Drums -> Mix when no BPM is known yet
+    if (this.bpm === null) {
+      this.detectBpm({ persist: false, silent: true });
     }
 
     this._applyRoutingAndGains(true);
@@ -357,6 +401,9 @@ export class AudioEngine extends EventTarget {
     saveMix(this.songId, {
       masterVolume: this.masterVolume,
       clickLBandR: this.clickLBandR,
+      bpm: this.bpm,
+      bpmSource: this.bpmSource,
+      activePresetKey: this.activePresetKey,
       markers: this.markers.map((m) => ({
         id: m.id,
         label: m.label,
@@ -807,6 +854,95 @@ export class AudioEngine extends EventTarget {
     }
   }
 
+  // --- BPM Detection & Tempo Controls ---
+
+  setBpm(value, source = 'Manuell', { persist = true } = {}) {
+    const clean = roundBpm(Number(value));
+    if (!clean) return null;
+    this.bpm = clean;
+    this.bpmSource = source;
+    if (persist) this._persistMix();
+    this.dispatchEvent(new CustomEvent('statechange'));
+    return { bpm: this.bpm, source: this.bpmSource };
+  }
+
+  scaleBpm(factor) {
+    if (!this.bpm) return null;
+    const scaled = roundBpm(this.bpm * factor);
+    if (!scaled) return null;
+    this.bpm = scaled;
+    this.bpmSource = this.bpmSource || 'Manuell';
+    this._persistMix();
+    this.dispatchEvent(new CustomEvent('statechange'));
+    return { bpm: this.bpm, source: this.bpmSource };
+  }
+
+  detectBpm({ persist = true, silent = false } = {}) {
+    if (!this.tracks.length) return { bpm: null, source: null, confidence: 0 };
+    const result = detectBpmFromTracks(this.tracks);
+    if (result.bpm) {
+      this.bpm = result.bpm;
+      this.bpmSource = result.source;
+      if (persist) this._persistMix();
+    }
+    if (!silent) {
+      this.dispatchEvent(new CustomEvent('statechange'));
+    }
+    return result;
+  }
+
+  // --- Mix Snapshots (Band & Private Versions) ---
+
+  exportSnapshot() {
+    return {
+      masterVolume: Math.round(this.masterVolume * 1000) / 1000,
+      clickLBandR: Boolean(this.clickLBandR),
+      bpm: this.bpm,
+      bpmSource: this.bpmSource,
+      markers: this.markers.map((m) => ({
+        id: m.id,
+        label: m.label,
+        time: m.time,
+        color: m.color
+      })),
+      tracks: this.tracks.map((t) => ({
+        name: t.name,
+        volume: Math.round(t.volume * 1000) / 1000,
+        pan: Math.round(t.pan * 1000) / 1000,
+        mute: Boolean(t.mute),
+        solo: Boolean(t.solo),
+        isClick: Boolean(t.isClick)
+      }))
+    };
+  }
+
+  _applySnapshotData(snapshot, { applyMarkers = true, applyBpm = true } = {}) {
+    if (!snapshot || typeof snapshot !== 'object') return false;
+    this._applySavedMix(snapshot);
+    if (applyMarkers && Array.isArray(snapshot.markers)) {
+      this.markers = this._normalizeMarkers(snapshot.markers);
+      this.selectedMarkerId = null;
+      this.selectedRangeEndId = null;
+    }
+    if (applyBpm && typeof snapshot.bpm === 'number') {
+      const clean = roundBpm(snapshot.bpm);
+      if (clean) {
+        this.bpm = clean;
+        this.bpmSource = typeof snapshot.bpmSource === 'string' && snapshot.bpmSource ? snapshot.bpmSource : 'Version';
+      }
+    }
+    return true;
+  }
+
+  applySnapshot(snapshot, { presetKey = '', applyMarkers = true, applyBpm = true, persist = true } = {}) {
+    if (!this._applySnapshotData(snapshot, { applyMarkers, applyBpm })) return false;
+    this.activePresetKey = presetKey;
+    this._applyRoutingAndGains();
+    if (persist) this._persistMix();
+    this.dispatchEvent(new CustomEvent('statechange'));
+    return true;
+  }
+
   // --- Channel & Master Mix Controls ---
 
   _getTrack(trackId) {
@@ -1012,6 +1148,11 @@ export class AudioEngine extends EventTarget {
     this.bandSongId = null;
     this.songId = null;
     this.duration = 0;
+    this.bpm = null;
+    this.bpmSource = null;
+    this.bandSongBpm = null;
+    this.bandPresets = [];
+    this.activePresetKey = '';
     this.pauseOffset = 0;
     this.baseOffset = 0;
     this.startContextTime = 0;

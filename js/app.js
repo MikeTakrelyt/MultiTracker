@@ -3,6 +3,7 @@ import { AuthService } from './auth.js';
 import { generateDemoStems } from './demo-generator.js';
 import { ADMIN_EMAIL } from './firebase-config.js';
 import { LibraryService } from './library.js';
+import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js';
 import { UIController } from './ui.js';
 import { WaveformView } from './waveform.js';
 
@@ -19,6 +20,8 @@ const ui = new UIController(engine, waveform);
 let currentAuth = authService.state;
 let unsubSongs = null;
 let unsubUsers = null;
+let unsubPrivatePresets = null;
+let privatePresetsLocalOnly = false;
 let handledInitialManifest = false;
 
 const isApproved = () => currentAuth.status === 'approved';
@@ -49,6 +52,7 @@ const btnResendVerify = document.getElementById('btn-resend-verify');
 // Dialogs
 const urlDialog = document.getElementById('url-dialog');
 const adminDialog = document.getElementById('admin-dialog');
+const presetDialog = document.getElementById('preset-dialog');
 
 function clearFirestoreListeners() {
   if (unsubSongs) {
@@ -59,15 +63,24 @@ function clearFirestoreListeners() {
     unsubUsers();
     unsubUsers = null;
   }
+  if (unsubPrivatePresets) {
+    unsubPrivatePresets();
+    unsubPrivatePresets = null;
+  }
 }
 
 async function teardownSessionAudio() {
+  if (unsubPrivatePresets) {
+    unsubPrivatePresets();
+    unsubPrivatePresets = null;
+  }
   if (engine.tracks.length || engine.isPlaying) {
     await engine.reset();
     ui.clearToDropzone();
   }
   if (urlDialog.open) urlDialog.close();
   if (adminDialog.open) adminDialog.close();
+  if (presetDialog.open) presetDialog.close();
 }
 
 function parseManualUrlLines(raw) {
@@ -690,6 +703,7 @@ adminSongForm.addEventListener('submit', async (e) => {
 // --- Engine Event Wiring ---
 engine.addEventListener('tracksloaded', (e) => {
   ui.renderLoadedSong();
+  subscribePrivatePresetsForSong();
   if (e.detail?.restoredMix) {
     ui.showToast('Gespeicherter Mix wiederhergestellt');
   }
@@ -890,6 +904,296 @@ document.getElementById('btn-save-band-markers').addEventListener('click', async
   }
 });
 
+// --- BPM Controls & Tap Tempo ---
+const tapTimes = [];
+let tapResetTimer = null;
+
+document.getElementById('btn-bpm-half').addEventListener('click', () => {
+  if (!isApproved()) return;
+  const res = engine.scaleBpm(0.5);
+  if (res) ui.showToast(`Tempo: ${res.bpm} BPM`);
+});
+
+document.getElementById('btn-bpm-double').addEventListener('click', () => {
+  if (!isApproved()) return;
+  const res = engine.scaleBpm(2);
+  if (res) ui.showToast(`Tempo: ${res.bpm} BPM`);
+});
+
+document.getElementById('btn-bpm-detect').addEventListener('click', () => {
+  if (!isApproved() || !engine.tracks.length) return;
+  const res = engine.detectBpm({ persist: true });
+  if (res?.bpm) {
+    ui.showToast(`BPM erkannt: ${res.bpm} (${res.source})`);
+  } else {
+    ui.showToast('Konnte kein eindeutiges Tempo erkennen – nutze Tap');
+  }
+});
+
+document.getElementById('btn-bpm-tap').addEventListener('click', () => {
+  if (!isApproved() || !engine.tracks.length) return;
+  const now = performance.now();
+  if (tapTimes.length && now - tapTimes[tapTimes.length - 1] > 2500) {
+    tapTimes.length = 0;
+  }
+  tapTimes.push(now);
+  if (tapTimes.length > 9) tapTimes.shift();
+
+  if (tapResetTimer) window.clearTimeout(tapResetTimer);
+  tapResetTimer = window.setTimeout(() => {
+    tapTimes.length = 0;
+  }, 2600);
+
+  if (tapTimes.length >= 2) {
+    let totalDt = 0;
+    for (let i = 1; i < tapTimes.length; i += 1) {
+      totalDt += tapTimes[i] - tapTimes[i - 1];
+    }
+    const avgMs = totalDt / (tapTimes.length - 1);
+    const bpm = 60000 / avgMs;
+    engine.setBpm(bpm, 'Tap');
+  }
+});
+
+document.getElementById('btn-save-band-bpm').addEventListener('click', async () => {
+  if (!isApproved() || !currentAuth.isAdmin || !engine.bandSongId || !engine.bpm) return;
+  try {
+    await libraryService.saveSongBpm(engine.bandSongId, engine.bpm);
+    engine.bandSongBpm = engine.bpm;
+    ui.syncAllState();
+    ui.showToast(`BPM (${engine.bpm}) für die Band gespeichert`);
+  } catch (err) {
+    ui.showError(err.message || 'BPM konnten nicht gespeichert werden.');
+  }
+});
+
+// --- Band & Private Mix Versions ---
+const presetSelect = document.getElementById('preset-select');
+const presetDialogTitle = document.getElementById('preset-dialog-title');
+const presetDialogDesc = document.getElementById('preset-dialog-desc');
+const presetNameInput = document.getElementById('preset-name-input');
+const presetDefaultWrap = document.getElementById('preset-default-wrap');
+const presetIsDefaultCheckbox = document.getElementById('preset-is-default-checkbox');
+const presetDialogError = document.getElementById('preset-dialog-error');
+const btnSubmitPresetDialog = document.getElementById('btn-submit-preset-dialog');
+
+let presetSaveScope = 'private'; // 'private' | 'band'
+let presetEditingId = null;
+
+function subscribePrivatePresetsForSong() {
+  if (unsubPrivatePresets) {
+    unsubPrivatePresets();
+    unsubPrivatePresets = null;
+  }
+  privatePresetsLocalOnly = false;
+  const uid = currentAuth.user?.uid;
+  const songKey = engine.songId;
+  if (!uid || !songKey) return;
+
+  unsubPrivatePresets = libraryService.subscribePrivatePresets(
+    uid,
+    songKey,
+    (list) => {
+      privatePresetsLocalOnly = false;
+      ui.setPrivatePresets(list);
+    },
+    () => {
+      privatePresetsLocalOnly = true;
+      ui.setPrivatePresets(loadLocalPrivatePresets(songKey));
+    }
+  );
+}
+
+function openSavePresetDialog(scope) {
+  if (!isApproved() || !engine.tracks.length) return;
+  presetSaveScope = scope;
+  presetEditingId = null;
+  presetDialogError.hidden = true;
+
+  const active = presetSelect.value;
+  if (scope === 'band') {
+    if (!currentAuth.isAdmin || !engine.bandSongId) return;
+    presetDialogTitle.textContent = 'Band-Version für alle speichern';
+    presetDialogDesc.textContent =
+      'Speichert Lautstärken, Mute/Solo, Panning, Click-Routing, Marker und BPM für alle Bandmitglieder auf diesem Song.';
+    presetDefaultWrap.hidden = false;
+
+    const existing = active.startsWith('band:')
+      ? engine.bandPresets.find((p) => `band:${p.id}` === active)
+      : null;
+    if (existing) {
+      presetEditingId = existing.id;
+      presetNameInput.value = existing.name;
+      presetIsDefaultCheckbox.checked = Boolean(existing.isDefault);
+    } else {
+      presetNameInput.value = engine.bandPresets.length ? '' : 'Band-Standard (Backing)';
+      presetIsDefaultCheckbox.checked = engine.bandPresets.length === 0;
+    }
+  } else {
+    presetDialogTitle.textContent = 'Private Übungs-Version speichern';
+    presetDialogDesc.textContent =
+      'Speichert deinen aktuellen Mix (Fader, Mute/Solo, Marker & BPM) nur für dein eigenes Konto zum Üben.';
+    presetDefaultWrap.hidden = true;
+
+    const existing = active.startsWith('private:')
+      ? ui.privatePresets.find((p) => `private:${p.id}` === active)
+      : null;
+    if (existing) {
+      presetEditingId = existing.id;
+      presetNameInput.value = existing.name;
+    } else {
+      presetNameInput.value = '';
+    }
+  }
+
+  presetDialog.showModal();
+  presetNameInput.focus();
+  presetNameInput.select();
+}
+
+document.getElementById('btn-save-private-preset').addEventListener('click', () => openSavePresetDialog('private'));
+document.getElementById('btn-save-band-preset').addEventListener('click', () => openSavePresetDialog('band'));
+document.getElementById('btn-close-preset-dialog').addEventListener('click', () => presetDialog.close());
+document.getElementById('btn-cancel-preset-dialog').addEventListener('click', () => presetDialog.close());
+
+presetSelect.addEventListener('change', () => {
+  const val = presetSelect.value;
+  if (!val) {
+    engine.activePresetKey = '';
+    ui.syncAllState();
+    return;
+  }
+  if (val.startsWith('band:')) {
+    const id = val.slice(5);
+    const preset = engine.bandPresets.find((p) => p.id === id);
+    if (preset?.snapshot) {
+      engine.applySnapshot(preset.snapshot, { presetKey: val });
+      ui.showToast(`Band-Version „${preset.name}“ geladen`);
+    }
+  } else if (val.startsWith('private:')) {
+    const id = val.slice(8);
+    const preset = ui.privatePresets.find((p) => p.id === id);
+    if (preset?.snapshot) {
+      engine.applySnapshot(preset.snapshot, { presetKey: val });
+      ui.showToast(`Private Version „${preset.name}“ geladen`);
+    }
+  }
+});
+
+document.getElementById('preset-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!isApproved() || !engine.tracks.length) return;
+  presetDialogError.hidden = true;
+  btnSubmitPresetDialog.disabled = true;
+
+  try {
+    const name = presetNameInput.value.trim().slice(0, 60);
+    if (!name) throw new Error('Bitte einen Namen für die Version eingeben.');
+
+    const snapshot = engine.exportSnapshot();
+
+    if (presetSaveScope === 'band') {
+      if (!currentAuth.isAdmin || !engine.bandSongId) {
+        throw new Error('Nur Admins können Band-Versionen speichern.');
+      }
+      const makeDefault = presetIsDefaultCheckbox.checked;
+      const presetId = presetEditingId || `bp-${Date.now()}`;
+      const nextList = engine.bandPresets
+        .filter((p) => p.id !== presetId)
+        .map((p) => (makeDefault ? { ...p, isDefault: false } : p));
+
+      nextList.unshift({
+        id: presetId,
+        name,
+        isDefault: makeDefault,
+        snapshot,
+        updatedAtMs: Date.now()
+      });
+
+      await libraryService.saveBandPresets(engine.bandSongId, nextList, {
+        markers: makeDefault ? engine.markers : null,
+        bpm: makeDefault ? engine.bpm : null
+      });
+      engine.bandPresets = nextList;
+      if (makeDefault && engine.bpm) engine.bandSongBpm = engine.bpm;
+      engine.activePresetKey = `band:${presetId}`;
+      engine._persistMix();
+      ui.syncAllState();
+      presetDialog.close();
+      ui.showToast(`Band-Version „${name}“ für alle gespeichert`);
+    } else {
+      const songKey = engine.songId;
+      const uid = currentAuth.user.uid;
+      if (privatePresetsLocalOnly) {
+        const list = loadLocalPrivatePresets(songKey).filter((p) => p.id !== presetEditingId);
+        const newId = presetEditingId || `lp-${Date.now()}`;
+        list.unshift({ id: newId, songKey, songTitle: engine.songTitle, name, snapshot });
+        saveLocalPrivatePresets(songKey, list);
+        ui.setPrivatePresets(list);
+        engine.activePresetKey = `private:${newId}`;
+        engine._persistMix();
+        ui.syncAllState();
+        presetDialog.close();
+        ui.showToast(`Lokal gespeichert („${name}“) – für Geräte-Sync mt_presets Rules ergänzen`);
+      } else {
+        const savedId = await libraryService.savePrivatePreset(uid, {
+          id: presetEditingId,
+          songKey,
+          songTitle: engine.songTitle,
+          name,
+          snapshot
+        });
+        engine.activePresetKey = `private:${savedId}`;
+        engine._persistMix();
+        ui.syncAllState();
+        presetDialog.close();
+        ui.showToast(`Private Version „${name}“ gespeichert`);
+      }
+    }
+  } catch (err) {
+    presetDialogError.textContent = err.message || 'Version konnte nicht gespeichert werden.';
+    presetDialogError.hidden = false;
+  } finally {
+    btnSubmitPresetDialog.disabled = false;
+  }
+});
+
+document.getElementById('btn-delete-preset').addEventListener('click', async () => {
+  if (!isApproved()) return;
+  const val = presetSelect.value;
+  if (!val) return;
+
+  try {
+    if (val.startsWith('private:')) {
+      const id = val.slice(8);
+      if (!window.confirm('Diese private Übungs-Version wirklich löschen?')) return;
+      if (privatePresetsLocalOnly) {
+        const next = loadLocalPrivatePresets(engine.songId).filter((p) => p.id !== id);
+        saveLocalPrivatePresets(engine.songId, next);
+        ui.setPrivatePresets(next);
+      } else {
+        await libraryService.deletePrivatePreset(currentAuth.user.uid, id);
+      }
+      engine.activePresetKey = '';
+      engine._persistMix();
+      ui.syncAllState();
+      ui.showToast('Private Version gelöscht');
+    } else if (val.startsWith('band:') && currentAuth.isAdmin && engine.bandSongId) {
+      const id = val.slice(5);
+      if (!window.confirm('Diese Band-Version für alle Mitglieder wirklich löschen?')) return;
+      const next = engine.bandPresets.filter((p) => p.id !== id);
+      await libraryService.saveBandPresets(engine.bandSongId, next);
+      engine.bandPresets = next;
+      engine.activePresetKey = '';
+      engine._persistMix();
+      ui.syncAllState();
+      ui.showToast('Band-Version gelöscht');
+    }
+  } catch (err) {
+    ui.showError(err.message || 'Version konnte nicht gelöscht werden.');
+  }
+});
+
 document.getElementById('btn-click-l-band-r').addEventListener('click', () => {
   if (isApproved()) engine.setClickLBandR(!engine.clickLBandR);
 });
@@ -904,12 +1208,24 @@ document.getElementById('btn-dismiss-error').addEventListener('click', () => {
   ui.hideError();
 });
 
-document.getElementById('btn-reset').addEventListener('click', async () => {
+async function returnToSongList(toastMessage) {
+  if (unsubPrivatePresets) {
+    unsubPrivatePresets();
+    unsubPrivatePresets = null;
+  }
   await engine.reset();
   ui.clearToDropzone();
   ui.hideError();
   clearManifestQueryParam();
-  ui.showToast('Player zurückgesetzt');
+  ui.showToast(toastMessage);
+}
+
+document.getElementById('btn-back-to-library').addEventListener('click', () => {
+  void returnToSongList('Zurück zur Songliste');
+});
+
+document.getElementById('btn-reset').addEventListener('click', () => {
+  void returnToSongList('Player zurückgesetzt');
 });
 
 document.getElementById('btn-share-link').addEventListener('click', async () => {
@@ -1068,7 +1384,7 @@ document.getElementById('url-form').addEventListener('submit', async (e) => {
 
 // --- Keyboard Shortcuts (Approved & Active Player Only) ---
 document.addEventListener('keydown', (e) => {
-  if (!isApproved() || urlDialog.open || adminDialog.open || !engine.tracks.length) return;
+  if (!isApproved() || urlDialog.open || adminDialog.open || presetDialog.open || !engine.tracks.length) return;
   const tag = document.activeElement?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
     if (tag === 'INPUT' && document.activeElement.type === 'range' && e.code !== 'Space') {

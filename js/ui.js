@@ -47,6 +47,7 @@ export class UIController {
     this.engine = engine;
     this.waveform = waveform;
     this.isAdmin = false;
+    this.privatePresets = [];
     this.trackRefs = new Map();
     this._rafId = null;
 
@@ -54,6 +55,7 @@ export class UIController {
       loadView: document.getElementById('load-view'),
       playerView: document.getElementById('player-view'),
       songBadge: document.getElementById('song-title-badge'),
+      btnBackToLibrary: document.getElementById('btn-back-to-library'),
       btnClickMode: document.getElementById('btn-click-l-band-r'),
       btnShareLink: document.getElementById('btn-share-link'),
       btnReset: document.getElementById('btn-reset'),
@@ -76,6 +78,16 @@ export class UIController {
       loopATime: document.getElementById('loop-a-time'),
       loopBTime: document.getElementById('loop-b-time'),
       btnLoopToggle: document.getElementById('btn-loop-toggle'),
+
+      bpmValue: document.getElementById('bpm-value'),
+      bpmSource: document.getElementById('bpm-source'),
+      btnBpmHalf: document.getElementById('btn-bpm-half'),
+      btnBpmDouble: document.getElementById('btn-bpm-double'),
+      btnSaveBandBpm: document.getElementById('btn-save-band-bpm'),
+
+      presetSelect: document.getElementById('preset-select'),
+      btnSaveBandPreset: document.getElementById('btn-save-band-preset'),
+      btnDeletePreset: document.getElementById('btn-delete-preset'),
 
       markersChips: document.getElementById('markers-chips'),
       btnLoopSection: document.getElementById('btn-loop-section'),
@@ -196,6 +208,7 @@ export class UIController {
 
     this.els.songBadge.textContent = this.engine.songTitle;
     this.els.songBadge.hidden = false;
+    this.els.btnBackToLibrary.hidden = false;
     this.els.btnClickMode.disabled = false;
     this.els.btnReset.disabled = false;
     this.els.btnShareLink.hidden = !this.engine.manifestUrl;
@@ -385,6 +398,22 @@ export class UIController {
       : '↻ Teil loopen';
     this.els.btnSaveBandMarkers.hidden = !(this.isAdmin && Boolean(this.engine.bandSongId));
 
+    // BPM readout & controls
+    const hasBpm = typeof this.engine.bpm === 'number' && this.engine.bpm > 0;
+    this.els.bpmValue.textContent = hasBpm ? String(this.engine.bpm) : '--';
+    this.els.bpmSource.textContent = this.engine.bpmSource || '';
+    this.els.bpmSource.hidden = !hasBpm || !this.engine.bpmSource;
+    this.els.btnBpmHalf.disabled = !hasBpm;
+    this.els.btnBpmDouble.disabled = !hasBpm;
+    const bpmDiffersFromBand =
+      hasBpm &&
+      (this.engine.bandSongBpm === null || Math.abs(this.engine.bpm - this.engine.bandSongBpm) > 0.05);
+    this.els.btnSaveBandBpm.hidden = !(this.isAdmin && Boolean(this.engine.bandSongId) && bpmDiffersFromBand);
+
+    // Band & Private Mix Presets
+    this.els.btnSaveBandPreset.hidden = !(this.isAdmin && Boolean(this.engine.bandSongId));
+    this._renderPresetSelect();
+
     // Master fader
     this._updateMasterReadout(this.engine.masterVolume);
 
@@ -485,12 +514,23 @@ export class UIController {
     this.els.loadView.hidden = false;
     this.els.songBadge.hidden = true;
     this.els.songBadge.textContent = '';
+    this.els.btnBackToLibrary.hidden = true;
     this.els.btnClickMode.disabled = true;
     this.els.btnClickMode.setAttribute('aria-pressed', 'false');
     this.els.btnReset.disabled = true;
     this.els.btnShareLink.hidden = true;
     this.els.timeCurrent.textContent = '00:00.0';
     this.els.timeDuration.textContent = '00:00.0';
+    this.els.bpmValue.textContent = '--';
+    this.els.bpmSource.textContent = '';
+    this.els.bpmSource.hidden = true;
+    this.els.btnBpmHalf.disabled = true;
+    this.els.btnBpmDouble.disabled = true;
+    this.els.btnSaveBandBpm.hidden = true;
+    this.privatePresets = [];
+    this.els.btnSaveBandPreset.hidden = true;
+    this.els.btnDeletePreset.disabled = true;
+    this.els.presetSelect.innerHTML = '<option value="">Aktueller Mix (Auto-Speicher)</option>';
 
     const zeroMeter = { peak: 0, hold: 0, clipped: false };
     this._applyMeter(this.els.masterMeterL, this.els.masterHoldL, this.els.masterClipL, zeroMeter);
@@ -548,5 +588,56 @@ export class UIController {
 
       container.appendChild(chip);
     });
+  }
+
+  setPrivatePresets(list) {
+    this.privatePresets = Array.isArray(list) ? list : [];
+    if (this.engine.tracks.length) {
+      this._renderPresetSelect();
+    }
+  }
+
+  _renderPresetSelect() {
+    const select = this.els.presetSelect;
+    const active = this.engine.activePresetKey || '';
+    select.innerHTML = '';
+
+    const baseOpt = document.createElement('option');
+    baseOpt.value = '';
+    baseOpt.textContent = 'Aktueller Mix (Auto-Speicher)';
+    select.appendChild(baseOpt);
+
+    const bandList = Array.isArray(this.engine.bandPresets) ? this.engine.bandPresets : [];
+    if (bandList.length) {
+      const grp = document.createElement('optgroup');
+      grp.label = 'Band-Versionen (für alle)';
+      for (const p of bandList) {
+        const opt = document.createElement('option');
+        opt.value = `band:${p.id}`;
+        opt.textContent = p.isDefault ? `${p.name} ★ (Standard)` : p.name;
+        grp.appendChild(opt);
+      }
+      select.appendChild(grp);
+    }
+
+    if (this.privatePresets.length) {
+      const grp = document.createElement('optgroup');
+      grp.label = 'Meine privaten Versionen';
+      for (const p of this.privatePresets) {
+        const opt = document.createElement('option');
+        opt.value = `private:${p.id}`;
+        opt.textContent = p.name;
+        grp.appendChild(opt);
+      }
+      select.appendChild(grp);
+    }
+
+    const hasMatch = Array.from(select.options).some((o) => o.value === active);
+    select.value = hasMatch ? active : '';
+
+    const canDelete =
+      select.value.startsWith('private:') ||
+      (this.isAdmin && select.value.startsWith('band:'));
+    this.els.btnDeletePreset.disabled = !canDelete;
   }
 }

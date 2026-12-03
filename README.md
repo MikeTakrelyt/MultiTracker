@@ -44,7 +44,9 @@ Falls du Stems direkt über den Admin-Dialog in Firebase Storage (`/mt_songs/`) 
 - **Master-Kanalzug:** Master-Fader (`0–200 %` / `+6.0 dB` Boost), Stereo **L/R Peak-Meter** (über `ChannelSplitterNode`), Clip-Warnung und *Mix zurücksetzen*.
 - **Proberaum-Modus „Click L / Band R“:** Routet alle markierten Click-Spuren hart nach **Links (`-1`)** (In-Ear/Drummer) und alle übrigen Band-Spuren hart nach **Rechts (`+1`)** (PA). Beim Ausschalten werden die vorherigen Pan-Werte wiederhergestellt.
 - **Transport, Wellenform & A/B-Loop:** Summen-Wellenform mit Klick-/Drag-Scrubbing und nahtlosem A/B-Loop.
-- **Song-Struktur-Marker & Teil-Loop:** Marker für `Intro`, `Verse`, `Pre-Chorus`, `Chorus`, `Bridge`, `Solo`, `Outro` (oder eigene Namen) setzen, direkt in der Wellenform sehen, per Klick (oder `Shift+Klick` für zusammenhängende Bereiche) markieren und mit **„Teil loopen“** nahtlos üben. Admins können Marker zusätzlich für alle Bandmitglieder in Firestore speichern.
+- **Automatische BPM-Erkennung & Tempo:** Erkennt BPM direkt im Browser anhand der Stems (**Click → Drums → Gesamt-Mix**), inklusive `½×`/`2×`-Korrektur, **Tap-Tempo** und Admin-Speichern in Firestore.
+- **Song-Struktur-Marker & Teil-Loop:** Marker für `Intro`, `Verse`, `Pre-Chorus`, `Chorus`, `Bridge`, `Solo`, `Outro` (oder eigene Namen) setzen, direkt in der Wellenform sehen, per Klick (oder `Shift+Klick` für zusammenhängende Bereiche) markieren und mit **„Teil loopen“** nahtlos üben.
+- **Band-Versionen & Private Übungs-Versionen:** Über **„← Songliste“** geht es jederzeit zurück in die Übersicht. Admins können komplette Mix-Versionen (**„Für alle speichern“** – Fader, Mute/Solo, Marker & BPM) für die ganze Band bereitstellen; jedes Mitglied kann eigene Übungs-Versionen (**„Privat speichern“**) geräteübergreifend im eigenen Konto sichern.
 - **Mix-Speicher (`localStorage`):** Merkt sich Fader, Pan, Mute, Solo, Master-Volume und Routing je Song im Browser.
 - **Reset:** Stoppt die Wiedergabe, trennt alle Audio-Nodes/Buffer, setzt die Zeit auf `00:00` und kehrt zur Übersicht zurück.
 

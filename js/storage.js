@@ -1,4 +1,5 @@
 const STORAGE_PREFIX = 'multitracker:mix:v1:';
+const PRESETS_PREFIX = 'multitracker:private-presets:v1:';
 
 /**
  * Generates a deterministic FNV-1a 32-bit hex fingerprint for a song.
@@ -64,5 +65,26 @@ export function clearMix(songId) {
     window.localStorage.removeItem(`${STORAGE_PREFIX}${songId}`);
   } catch {
     // Ignore storage access errors.
+  }
+}
+
+export function loadLocalPrivatePresets(songKey) {
+  if (!songKey) return [];
+  try {
+    const raw = window.localStorage.getItem(`${PRESETS_PREFIX}${songKey}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalPrivatePresets(songKey, presets) {
+  if (!songKey) return;
+  try {
+    window.localStorage.setItem(`${PRESETS_PREFIX}${songKey}`, JSON.stringify(presets || []));
+  } catch {
+    // Ignore storage quota errors.
   }
 }

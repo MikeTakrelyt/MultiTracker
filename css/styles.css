@@ -761,6 +761,41 @@ body {
   font-size: 1.05rem;
 }
 
+/* --- BPM Controls --- */
+.bpm-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.bpm-display {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  background: #0d121a;
+  border: 1px solid var(--border-subtle);
+  font-size: 0.92rem;
+  font-weight: 700;
+}
+
+.bpm-unit {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.bpm-source-tag {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(56, 189, 248, 0.16);
+  color: #bae6fd;
+  font-size: 0.65rem;
+  font-weight: 700;
+}
+
 .loop-controls {
   display: flex;
   flex-wrap: wrap;
@@ -947,6 +982,53 @@ body {
 .markers-hint {
   font-size: 0.72rem;
   color: var(--text-muted);
+}
+
+/* --- Band & Private Mix Versions Bar --- */
+.presets-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  background: #0d121a;
+  border: 1px solid var(--border-subtle);
+}
+
+.presets-select-group,
+.presets-action-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.presets-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.preset-select {
+  min-width: 220px;
+  max-width: 340px;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.84rem;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.checkbox-row input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
 }
 
 /* --- Mixer Deck & Scrollbar --- */
