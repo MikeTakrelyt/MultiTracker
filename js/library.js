@@ -17,7 +17,15 @@ import {
   uploadBytesResumable
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-storage.js';
 import { stemNameFromUrl } from './audio-engine.js';
-import { COLLECTIONS, STORAGE_ROOT, db, storage } from './firebase-config.js';
+import {
+  COLLECTIONS,
+  R2_PUBLIC_BASE_URL,
+  STORAGE_ROOT,
+  auth,
+  db,
+  getR2UploadWorkerUrl,
+  storage
+} from './firebase-config.js';
 
 const CLICK_NAME_REGEX = /click|klick|metronom|cue|count/i;
 
@@ -116,6 +124,134 @@ export class LibraryService {
   }
 
   /**
+   * Uploads local audio files directly to Cloudflare R2 via the authenticated Admin Worker,
+   * creating a `<6-char-random>-<first7chars>` folder (e.g. `b5j432-BlackCh`),
+   * and writes the resulting song entry into Firestore `mt_songs`.
+   */
+  async uploadR2Song({ title, bpm, notes, files, onProgress = () => {} }, adminUid) {
+    const cleanTitle = (title || '').trim().slice(0, 120);
+    if (!cleanTitle) {
+      throw new Error('Bitte einen Song-Titel eingeben.');
+    }
+
+    const workerUrl = getR2UploadWorkerUrl();
+    if (!workerUrl) {
+      throw new Error(
+        'Keine Cloudflare-R2-Worker-URL hinterlegt. Bitte Worker im Ordner „cloudflare-worker“ deployen und die URL oben eintragen.'
+      );
+    }
+
+    const sortedFiles = Array.from(files || [])
+      .filter((f) => f && f.size > 0)
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+
+    if (!sortedFiles.length) {
+      throw new Error('Bitte mindestens eine Audio-Datei auswählen.');
+    }
+    if (sortedFiles.length > 32) {
+      throw new Error('Maximal 32 Stems pro Song erlaubt.');
+    }
+
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      throw new Error('Nicht angemeldet.');
+    }
+    const idToken = await currentUser.getIdToken();
+
+    onProgress({ current: 0, total: sortedFiles.length, label: 'Erstelle R2-Song-Ordner…' });
+    let folderRes;
+    try {
+      folderRes = await fetch(`${workerUrl}/folder`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`
+        },
+        body: JSON.stringify({ title: cleanTitle })
+      });
+    } catch {
+      throw new Error(
+        `Cloudflare-Worker (${workerUrl}) nicht erreichbar. Prüfe die Worker-URL und Internetverbindung.`
+      );
+    }
+
+    if (!folderRes.ok) {
+      const errBody = await folderRes.json().catch(() => ({}));
+      throw new Error(errBody.error || `Worker-Fehler (${folderRes.status}) beim Erstellen des Ordners.`);
+    }
+
+    const { folder } = await folderRes.json();
+    const uploadedStems = [];
+
+    for (let i = 0; i < sortedFiles.length; i += 1) {
+      const file = sortedFiles[i];
+      const uploadUrl = `${workerUrl}/upload?folder=${encodeURIComponent(folder)}&filename=${encodeURIComponent(file.name)}`;
+
+      const result = await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', uploadUrl);
+        xhr.setRequestHeader('Authorization', `Bearer ${idToken}`);
+        xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+
+        xhr.upload.onprogress = (evt) => {
+          const ratio = evt.lengthComputable && evt.total > 0 ? evt.loaded / evt.total : 0;
+          onProgress({
+            current: i + ratio,
+            total: sortedFiles.length,
+            label: `R2 Upload (${folder}): ${file.name}`
+          });
+        };
+
+        xhr.onload = () => {
+          let parsed = {};
+          try {
+            parsed = JSON.parse(xhr.responseText || '{}');
+          } catch {
+            // Ignore non-JSON body.
+          }
+          if (xhr.status >= 200 && xhr.status < 300 && parsed.url) {
+            resolve(parsed);
+          } else {
+            reject(new Error(parsed.error || `R2-Upload fehlgeschlagen (HTTP ${xhr.status}) für „${file.name}“.`));
+          }
+        };
+
+        xhr.onerror = () => {
+          reject(new Error(`Netzwerk- oder CORS-Fehler beim Upload von „${file.name}“ nach Cloudflare R2.`));
+        };
+
+        xhr.send(file);
+      });
+
+      const resolvedName = stemNameFromUrl(result.url, i);
+      uploadedStems.push({
+        name: resolvedName,
+        url: result.url,
+        click: CLICK_NAME_REGEX.test(resolvedName)
+      });
+    }
+
+    if (!uploadedStems.some((s) => s.click) && uploadedStems.length) {
+      uploadedStems[0].click = true;
+    }
+
+    const songRef = doc(collection(db, COLLECTIONS.SONGS));
+    const parsedBpm = bpm ? Number(bpm) : null;
+    await setDoc(songRef, {
+      title: cleanTitle,
+      bpm: Number.isFinite(parsedBpm) && parsedBpm >= 20 && parsedBpm <= 350 ? parsedBpm : null,
+      notes: (notes || '').trim().slice(0, 500),
+      storageType: 'external',
+      stems: uploadedStems,
+      createdBy: adminUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+
+    return { songId: songRef.id, folder };
+  }
+
+  /**
    * Uploads local stem files to private Firebase Storage (`/mt_songs/{songId}/{filename}`)
    * and writes the song metadata document into Firestore `mt_songs`.
    */
@@ -207,6 +343,24 @@ export class LibraryService {
           .filter((s) => s.storagePath)
           .map((s) => deleteObject(ref(storage, s.storagePath)))
       );
+    } else if (song.storageType === 'external' && Array.isArray(song.stems) && song.stems[0]?.url) {
+      const workerUrl = getR2UploadWorkerUrl();
+      const firstUrl = String(song.stems[0].url);
+      const basePrefix = `${R2_PUBLIC_BASE_URL.replace(/\/+$/, '')}/`;
+      if (workerUrl && firstUrl.startsWith(basePrefix) && auth.currentUser) {
+        const folder = firstUrl.slice(basePrefix.length).split('/')[0];
+        if (/^[a-z0-9]{6}-[A-Za-z0-9]{1,7}$/.test(folder)) {
+          try {
+            const idToken = await auth.currentUser.getIdToken();
+            await fetch(`${workerUrl}/folder?folder=${encodeURIComponent(folder)}`, {
+              method: 'DELETE',
+              headers: { Authorization: `Bearer ${idToken}` }
+            });
+          } catch {
+            // Best-effort R2 cleanup; Firestore song document still gets deleted below.
+          }
+        }
+      }
     }
     await deleteDoc(doc(db, COLLECTIONS.SONGS, song.id));
   }

@@ -1,7 +1,7 @@
 import { AudioEngine } from './audio-engine.js';
 import { AuthService } from './auth.js';
 import { generateDemoStems } from './demo-generator.js';
-import { ADMIN_EMAIL } from './firebase-config.js';
+import { ADMIN_EMAIL, R2_UPLOAD_WORKER_URL, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js';
 import { LibraryService } from './library.js';
 import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js';
 import { UIController } from './ui.js';
@@ -459,6 +459,8 @@ const adminUploadProgress = document.getElementById('admin-upload-progress');
 const adminUploadLabel = document.getElementById('admin-upload-label');
 const adminUploadPercent = document.getElementById('admin-upload-percent');
 const adminUploadBar = document.getElementById('admin-upload-bar');
+const adminR2WorkerWrap = document.getElementById('admin-r2-worker-wrap');
+const adminR2WorkerUrlInput = document.getElementById('admin-r2-worker-url');
 
 let adminSongMode = 'storage';
 
@@ -487,6 +489,10 @@ function openAdminDialog(defaultTab = 'users') {
   if (!isApproved() || !currentAuth.isAdmin) return;
   switchAdminTab(defaultTab);
   adminUploadProgress.hidden = true;
+  adminR2WorkerWrap.hidden = Boolean(R2_UPLOAD_WORKER_URL);
+  if (!R2_UPLOAD_WORKER_URL) {
+    adminR2WorkerUrlInput.value = getR2UploadWorkerUrl();
+  }
   adminDialog.showModal();
 }
 
@@ -662,13 +668,19 @@ adminSongForm.addEventListener('submit', async (e) => {
       if (!files || !files.length) {
         throw new Error('Bitte mindestens eine Audio-Datei auswählen.');
       }
+      if (!R2_UPLOAD_WORKER_URL) {
+        const rawWorker = adminR2WorkerUrlInput.value.trim();
+        if (rawWorker) {
+          setR2UploadWorkerUrl(new URL(rawWorker).href);
+        }
+      }
       btnSubmitAdminSong.textContent = 'Wird hochgeladen…';
       adminUploadProgress.hidden = false;
-      adminUploadLabel.textContent = 'Starte Upload…';
+      adminUploadLabel.textContent = 'Starte Cloudflare R2 Upload…';
       adminUploadPercent.textContent = '0 %';
       adminUploadBar.style.width = '0%';
 
-      await libraryService.uploadStorageSong(
+      const res = await libraryService.uploadR2Song(
         {
           title,
           bpm,
@@ -683,13 +695,16 @@ adminSongForm.addEventListener('submit', async (e) => {
         },
         adminUid
       );
+      ui.showToast(`Song in R2-Ordner „${res.folder}“ hochgeladen`);
     }
 
     adminSongForm.reset();
     adminFilesPreview.innerHTML = '';
     adminFilesPreview.hidden = true;
     adminDialog.close();
-    ui.showToast('Band-Song zur geschützten Bibliothek hinzugefügt');
+    if (adminSongMode === 'external') {
+      ui.showToast('Band-Song zur geschützten Bibliothek hinzugefügt');
+    }
   } catch (err) {
     adminDialogError.textContent = err.message || 'Song konnte nicht gespeichert werden.';
     adminDialogError.hidden = false;

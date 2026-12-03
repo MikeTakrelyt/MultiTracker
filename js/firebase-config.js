@@ -12,6 +12,36 @@ export const COLLECTIONS = {
 
 export const STORAGE_ROOT = 'mt_songs';
 
+export const R2_PUBLIC_BASE_URL = 'https://pub-8b4b77ed104e49d394115540eded45a9.r2.dev';
+export const R2_UPLOAD_WORKER_URL = '';
+const R2_WORKER_STORAGE_KEY = 'multitracker:r2-worker-url';
+
+export function getR2UploadWorkerUrl() {
+  const hardcoded = String(R2_UPLOAD_WORKER_URL || '').trim().replace(/\/+$/, '');
+  if (hardcoded) return hardcoded;
+  try {
+    return String(window.localStorage.getItem(R2_WORKER_STORAGE_KEY) || '')
+      .trim()
+      .replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+export function setR2UploadWorkerUrl(url) {
+  const clean = String(url || '').trim().replace(/\/+$/, '');
+  try {
+    if (clean) {
+      window.localStorage.setItem(R2_WORKER_STORAGE_KEY, clean);
+    } else {
+      window.localStorage.removeItem(R2_WORKER_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+  return clean;
+}
+
 export const firebaseConfig = {
   projectId: 'unserrezeptbuch-ce759',
   appId: '1:121047869598:web:a43982626336e71893f38f',

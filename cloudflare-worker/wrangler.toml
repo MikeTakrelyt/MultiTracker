@@ -1,0 +1,13 @@
+name = "multitracker-r2-uploader"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+[[r2_buckets]]
+binding = "STEMS_BUCKET"
+bucket_name = "band-stems"
+
+[vars]
+R2_PUBLIC_BASE_URL = "https://pub-8b4b77ed104e49d394115540eded45a9.r2.dev"
+FIREBASE_PROJECT_ID = "unserrezeptbuch-ce759"
+ADMIN_EMAILS = "daniel.howahl@gmail.com"
+ALLOWED_ORIGINS = "https://miketakrelyt.github.io,http://localhost:4173,http://127.0.0.1:4173"

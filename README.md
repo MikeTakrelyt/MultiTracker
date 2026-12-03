@@ -28,12 +28,16 @@ Die Web-App `MultiTracker Web` ist bereits im Firebase-Projekt `unserrezeptbuch-
 ### 2. Firestore Rules sicher ergänzen (NICHT überschreiben!)
 Öffne **Firestore Database → Rules** für `unserrezeptbuch-ce759` und **füge** die Hilfsfunktionen und die zwei `match /mt_users/{uid}`- und `match /mt_songs/{songId}`-Blöcke aus [`firestore.rules`](./firestore.rules) zu deinen bestehenden UnserRezeptbuch-Regeln hinzu. *(Alle Hilfsfunktionen beginnen mit `mt...`, sodass es keine Namenskollisionen gibt.)*
 
-### 3. Optional: Firebase Storage für direkten Stem-Upload nutzen
-Falls du Stems direkt über den Admin-Dialog in Firebase Storage (`/mt_songs/`) hochladen willst:
-1. Aktiviere **Firebase Storage** im Projekt `unserrezeptbuch-ce759` und ergänze den `/mt_songs/{songId}/{fileName}`-Block aus [`storage.rules`](./storage.rules).
-2. Setze CORS auf dem Storage-Bucket mit der fertigen [`cors.json`](./cors.json) (z. B. über Google Cloud Shell: `gsutil cors set cors.json gs://unserrezeptbuch-ce759.firebasestorage.app`), damit der Browser Stems von `https://miketakrelyt.github.io` hoch- und herunterladen darf.
+### 3. Automatischer Cloudflare-R2-Upload (Ordner `<Zufall>-<7 Zeichen>`)
+Im Ordner [`cloudflare-worker/`](./cloudflare-worker) liegt ein fertiger Cloudflare Worker, der Admins (per Firebase-ID-Token geprüft) direkten Stem-Upload aus MultiTracker heraus in den R2-Bucket `band-stems` ermöglicht – automatisch unter einem Ordner wie `b5j432-BlackCh`:
 
-*(Ohne aktiviertes Firebase Storage funktioniert die Band-Songbibliothek bereits vollständig kostenlos im Spark-Tarif über den Modus „Externe Stem-URLs“ in Firestore, z. B. kombiniert mit Cloudflare R2.)*
+```bash
+cd cloudflare-worker
+npx wrangler login
+npx wrangler deploy
+```
+
+Die ausgegebene `https://multitracker-r2-uploader.<dein-name>.workers.dev`-URL einfach im Admin-Dialog **„+ Song hinzufügen“** (oder fest als `R2_UPLOAD_WORKER_URL` in [`js/firebase-config.js`](./js/firebase-config.js)) eintragen. Danach lädt MultiTracker neue Stems direkt nach R2 und räumt beim Löschen eines Songs den Ordner automatisch wieder auf.
 
 ---
 
