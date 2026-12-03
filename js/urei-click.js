@@ -1,6 +1,8 @@
 const DRUM_NAME_REGEX = /drum|schlagzeug|perc|kick|snare|beat|kit/i;
 const VALID_BEATS_PER_BAR = new Set([0, 3, 4, 6]);
 
+export const UREI_SAMPLE_URL = './assets/urei-click.wav';
+
 export const DEFAULT_UREI_CONFIG = Object.freeze({
   enabled: false,
   volume: 0.8,
@@ -169,35 +171,81 @@ function buildUreiHitBuffer(ctx, { coreFreq, harmonicFreq, harmonicDecay, decayT
 }
 
 /**
- * Synthesizes classic tight, resonant UREI 964 click hits (`accent`, `normal`, `sub`) as mono AudioBuffers.
+ * Synthesizes fallback UREI 964 click hits (`accent`, `normal`, `sub`) if the WAV sample fails to load.
  * @param {BaseAudioContext} ctx
- * @returns {{ accent: AudioBuffer, normal: AudioBuffer, sub: AudioBuffer }}
+ * @returns {{ accent: {buffer: AudioBuffer, rate: number}, normal: {buffer: AudioBuffer, rate: number}, sub: {buffer: AudioBuffer, rate: number} }}
  */
 export function createUreiBuffers(ctx) {
   return {
-    accent: buildUreiHitBuffer(ctx, {
-      coreFreq: 1760,
-      harmonicFreq: 3520,
-      harmonicDecay: 0.003,
-      decayTau: 0.0046,
-      transientAmp: 0.45,
-      peakGain: 0.88
-    }),
-    normal: buildUreiHitBuffer(ctx, {
-      coreFreq: 1175,
-      harmonicFreq: 2350,
-      harmonicDecay: 0.0028,
-      decayTau: 0.0042,
-      transientAmp: 0.35,
-      peakGain: 0.68
-    }),
-    sub: buildUreiHitBuffer(ctx, {
-      coreFreq: 880,
-      harmonicFreq: 1760,
-      harmonicDecay: 0.0022,
-      decayTau: 0.0032,
-      transientAmp: 0.22,
-      peakGain: 0.38
-    })
+    accent: {
+      buffer: buildUreiHitBuffer(ctx, {
+        coreFreq: 1760,
+        harmonicFreq: 3520,
+        harmonicDecay: 0.003,
+        decayTau: 0.0046,
+        transientAmp: 0.45,
+        peakGain: 0.88
+      }),
+      rate: 1.0
+    },
+    normal: {
+      buffer: buildUreiHitBuffer(ctx, {
+        coreFreq: 1175,
+        harmonicFreq: 2350,
+        harmonicDecay: 0.0028,
+        decayTau: 0.0042,
+        transientAmp: 0.35,
+        peakGain: 0.68
+      }),
+      rate: 1.0
+    },
+    sub: {
+      buffer: buildUreiHitBuffer(ctx, {
+        coreFreq: 880,
+        harmonicFreq: 1760,
+        harmonicDecay: 0.0022,
+        decayTau: 0.0032,
+        transientAmp: 0.22,
+        peakGain: 0.38
+      }),
+      rate: 1.0
+    }
+  };
+}
+
+function scaleMonoBuffer(ctx, srcBuffer, gainScale) {
+  const len = srcBuffer.length;
+  const out = ctx.createBuffer(1, len, srcBuffer.sampleRate);
+  const dstData = out.getChannelData(0);
+  const channels = Math.max(1, srcBuffer.numberOfChannels || 1);
+
+  for (let ch = 0; ch < channels; ch += 1) {
+    const srcData = srcBuffer.getChannelData(ch);
+    const scale = gainScale / channels;
+    for (let i = 0; i < len; i += 1) {
+      dstData[i] += srcData[i] * scale;
+    }
+  }
+  return out;
+}
+
+/**
+ * Fetches and decodes the hardware UREI click WAV sample and derives `accent`, `normal`, and `sub` variants.
+ * @param {BaseAudioContext} ctx
+ * @param {string} [url]
+ * @returns {Promise<{ accent: {buffer: AudioBuffer, rate: number}, normal: {buffer: AudioBuffer, rate: number}, sub: {buffer: AudioBuffer, rate: number} }>}
+ */
+export async function loadUreiSampleBuffers(ctx, url = UREI_SAMPLE_URL) {
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`UREI sample HTTP ${response.status}`);
+  }
+  const arrayBuffer = await response.arrayBuffer();
+  const decoded = await ctx.decodeAudioData(arrayBuffer);
+
+  return {
+    accent: { buffer: scaleMonoBuffer(ctx, decoded, 1.0), rate: 1.33 },
+    normal: { buffer: scaleMonoBuffer(ctx, decoded, 0.78), rate: 1.0 },
+    sub: { buffer: scaleMonoBuffer(ctx, decoded, 0.42), rate: 0.85 }
   };
 }

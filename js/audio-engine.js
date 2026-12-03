@@ -5,6 +5,7 @@ import {
   computeUreiEventsInWindow,
   createUreiBuffers,
   detectFirstBeatOffset,
+  loadUreiSampleBuffers,
   normalizeUreiConfig
 } from './urei-click.js';
 
@@ -184,6 +185,7 @@ export class AudioEngine extends EventTarget {
     /** @type {StereoPannerNode|null} */
     this.ureiPannerNode = null;
     this._ureiBuffers = null;
+    this._ureiSamplePromise = null;
     this._ureiTimer = null;
     this._ureiScheduledUntil = 0;
     this._ureiLoopScheduledUntil = null;
@@ -249,6 +251,12 @@ export class AudioEngine extends EventTarget {
       this.ureiAutoGainNode.connect(this.ureiPannerNode);
       this.ureiPannerNode.connect(this.masterGain);
       this._ureiBuffers = createUreiBuffers(this.ctx);
+      this._ureiSamplePromise = loadUreiSampleBuffers(this.ctx)
+        .then((loaded) => {
+          this._ureiBuffers = loaded;
+          return loaded;
+        })
+        .catch(() => this._ureiBuffers);
     }
 
     if (this.ctx.state === 'suspended') {
@@ -606,6 +614,9 @@ export class AudioEngine extends EventTarget {
   async play(offset) {
     if (!this.tracks.length) return;
     await this.ensureContext();
+    if (this.ureiClick.enabled && this._ureiSamplePromise) {
+      await this._ureiSamplePromise;
+    }
 
     this._stopActiveSources();
 
@@ -1432,11 +1443,15 @@ export class AudioEngine extends EventTarget {
       if (!this.isClickAutoActiveAt(ev.time)) continue;
       const when = refCtxTime + (ev.time - refSongOffset);
       if (when < now - 0.005) continue;
-      const buf = this._ureiBuffers[ev.type] || this._ureiBuffers.normal;
+      const entry = this._ureiBuffers[ev.type] || this._ureiBuffers.normal;
+      const buf = entry?.buffer || entry;
       if (!buf) continue;
 
       const src = this.ctx.createBufferSource();
       src.buffer = buf;
+      if (entry?.rate && entry.rate !== 1.0) {
+        src.playbackRate.value = entry.rate;
+      }
       src.connect(this.ureiGainNode);
       this._ureiActiveSources.add(src);
       src.onended = () => {
