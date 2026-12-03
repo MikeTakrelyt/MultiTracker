@@ -15,6 +15,7 @@ import {
   ref,
   uploadBytesResumable
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-storage.js';
+import { stemNameFromUrl } from './audio-engine.js';
 import { COLLECTIONS, STORAGE_ROOT, db, storage } from './firebase-config.js';
 
 const CLICK_NAME_REGEX = /click|klick|metronom|cue|count/i;
@@ -87,16 +88,25 @@ export class LibraryService {
 
     const songRef = doc(collection(db, COLLECTIONS.SONGS));
     const parsedBpm = bpm ? Number(bpm) : null;
+    const preparedStems = stems.slice(0, 32).map((s, idx) => {
+      const resolvedName = ((s.name || '').trim() || stemNameFromUrl(s.url, idx)).slice(0, 80);
+      return {
+        name: resolvedName,
+        url: s.url,
+        click: typeof s.click === 'boolean' ? s.click : CLICK_NAME_REGEX.test(resolvedName)
+      };
+    });
+    const hasExplicitOrRegexClick = preparedStems.some((s) => s.click);
+    if (!hasExplicitOrRegexClick && preparedStems.length) {
+      preparedStems[0].click = true;
+    }
+
     await setDoc(songRef, {
       title: cleanTitle,
       bpm: Number.isFinite(parsedBpm) && parsedBpm >= 20 && parsedBpm <= 350 ? parsedBpm : null,
       notes: (notes || '').trim().slice(0, 500),
       storageType: 'external',
-      stems: stems.slice(0, 32).map((s, idx) => ({
-        name: (s.name || `Spur ${idx + 1}`).trim().slice(0, 80),
-        url: s.url,
-        click: typeof s.click === 'boolean' ? s.click : CLICK_NAME_REGEX.test(s.name || '')
-      })),
+      stems: preparedStems,
       createdBy: adminUid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()

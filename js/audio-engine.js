@@ -15,6 +15,20 @@ export const MARKER_PRESETS = [
   { label: 'Outro', color: '#94a3b8' }
 ];
 
+export function stemNameFromUrl(url, index = 0) {
+  try {
+    const base = globalThis.window?.location?.href || 'https://example.invalid/';
+    const u = new URL(url, base);
+    const last = decodeURIComponent(u.pathname.split('/').filter(Boolean).pop() || '');
+    const noExt = last.replace(/\.[^.]+$/, '');
+    const noPrefix = noExt.replace(/^\d+[\s_-]+/, '');
+    const clean = noPrefix.replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+    return clean || noExt || `Spur ${index + 1}`;
+  } catch {
+    return `Spur ${index + 1}`;
+  }
+}
+
 export function colorForMarkerLabel(label) {
   const clean = String(label || '').trim().toLowerCase();
   const preset = MARKER_PRESETS.find((p) => clean.includes(p.label.toLowerCase()));
@@ -217,14 +231,7 @@ export class AudioEngine extends EventTarget {
   }
 
   _nameFromUrl(url, index) {
-    try {
-      const u = new URL(url, window.location.href);
-      const last = decodeURIComponent(u.pathname.split('/').filter(Boolean).pop() || '');
-      const clean = last.replace(/\.[^.]+$/, '');
-      return clean || `Spur ${index + 1}`;
-    } catch {
-      return `Spur ${index + 1}`;
-    }
+    return stemNameFromUrl(url, index);
   }
 
   /**
