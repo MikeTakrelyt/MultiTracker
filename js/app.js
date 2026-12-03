@@ -3,7 +3,7 @@ import { AuthService } from './auth.js?v=20261203c';
 import { ADMIN_EMAIL, R2_UPLOAD_WORKER_URL, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261203c';
 import { LibraryService } from './library.js?v=20261203c';
 import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261203c';
-import { UIController, formatUreiOffset, syncRangeInput } from './ui.js?v=20261203c';
+import { UIController, formatUreiOffset, syncRangeInput } from './ui.js?v=20261203d';
 import { WaveformView } from './waveform.js?v=20261203c';
 
 const engine = new AudioEngine();
@@ -1077,6 +1077,10 @@ function openSavePresetDialog(scope) {
 
 document.getElementById('btn-save-private-preset').addEventListener('click', () => openSavePresetDialog('private'));
 document.getElementById('btn-save-band-preset').addEventListener('click', () => openSavePresetDialog('band'));
+document.getElementById('btn-fit-mixer').addEventListener('click', () => {
+  const next = ui.setFitMixer(!ui.fitMixerToScreen);
+  ui.showToast(next ? 'Fit to Screen: AN' : 'Fit to Screen: AUS (Scroll-Modus)');
+});
 document.getElementById('btn-close-preset-dialog').addEventListener('click', () => presetDialog.close());
 document.getElementById('btn-cancel-preset-dialog').addEventListener('click', () => presetDialog.close());
 

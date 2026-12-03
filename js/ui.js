@@ -1,3 +1,5 @@
+const FIT_MIXER_STORAGE_KEY = 'multitracker:fit-mixer';
+
 export function formatTime(seconds, withTenths = true) {
   const safe = Number.isFinite(seconds) && seconds >= 0 ? seconds : 0;
   const mins = Math.floor(safe / 60);
@@ -119,6 +121,7 @@ export class UIController {
       presetSelect: document.getElementById('preset-select'),
       btnSaveBandPreset: document.getElementById('btn-save-band-preset'),
       btnDeletePreset: document.getElementById('btn-delete-preset'),
+      btnFitMixer: document.getElementById('btn-fit-mixer'),
 
       markersChips: document.getElementById('markers-chips'),
       btnLoopSection: document.getElementById('btn-loop-section'),
@@ -156,8 +159,37 @@ export class UIController {
       toastRegion: document.getElementById('toast-region')
     };
 
+    let initialFit = true;
+    try {
+      const stored = window.localStorage.getItem(FIT_MIXER_STORAGE_KEY);
+      if (stored === '0' || stored === 'false') {
+        initialFit = false;
+      }
+    } catch {
+      // Ignore storage read errors.
+    }
+    this.setFitMixer(initialFit, { persist: false });
+
     this._setupDialogLightDismissFallback();
     this._bindMasterControls();
+  }
+
+  setFitMixer(enabled, { persist = true } = {}) {
+    this.fitMixerToScreen = Boolean(enabled);
+    if (this.els.mixerTracks) {
+      this.els.mixerTracks.classList.toggle('is-fit-screen', this.fitMixerToScreen);
+    }
+    if (this.els.btnFitMixer) {
+      this.els.btnFitMixer.setAttribute('aria-pressed', String(this.fitMixerToScreen));
+    }
+    if (persist) {
+      try {
+        window.localStorage.setItem(FIT_MIXER_STORAGE_KEY, this.fitMixerToScreen ? '1' : '0');
+      } catch {
+        // Ignore storage write errors.
+      }
+    }
+    return this.fitMixerToScreen;
   }
 
   _setupDialogLightDismissFallback() {
