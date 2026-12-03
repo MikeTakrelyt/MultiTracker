@@ -55,6 +55,7 @@ export class UIController {
     this.els = {
       loadView: document.getElementById('load-view'),
       playerView: document.getElementById('player-view'),
+      playerTopbarActions: document.getElementById('player-topbar-actions'),
       songBadge: document.getElementById('song-title-badge'),
       btnBackToLibrary: document.getElementById('btn-back-to-library'),
       btnClickMode: document.getElementById('btn-click-l-band-r'),
@@ -115,8 +116,6 @@ export class UIController {
       masterClipR: document.getElementById('master-clip-r'),
       masterRoutingBadge: document.getElementById('master-routing-badge'),
 
-      urlDialog: document.getElementById('url-dialog'),
-      urlDialogError: document.getElementById('url-dialog-error'),
       toastRegion: document.getElementById('toast-region')
     };
 
@@ -213,6 +212,7 @@ export class UIController {
     this.hideError();
     this.els.loadView.hidden = true;
     this.els.playerView.hidden = false;
+    this.els.playerTopbarActions.hidden = false;
 
     this.els.songBadge.textContent = this.engine.songTitle;
     this.els.songBadge.hidden = false;
@@ -535,6 +535,7 @@ export class UIController {
 
     this.els.playerView.hidden = true;
     this.els.loadView.hidden = false;
+    this.els.playerTopbarActions.hidden = true;
     this.els.songBadge.hidden = true;
     this.els.songBadge.textContent = '';
     this.els.btnBackToLibrary.hidden = true;

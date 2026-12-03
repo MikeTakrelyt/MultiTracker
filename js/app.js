@@ -1,6 +1,5 @@
 import { AudioEngine } from './audio-engine.js';
 import { AuthService } from './auth.js';
-import { generateDemoStems } from './demo-generator.js';
 import { ADMIN_EMAIL, R2_UPLOAD_WORKER_URL, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js';
 import { LibraryService } from './library.js';
 import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js';
@@ -50,7 +49,6 @@ const pendingError = document.getElementById('pending-error');
 const btnResendVerify = document.getElementById('btn-resend-verify');
 
 // Dialogs
-const urlDialog = document.getElementById('url-dialog');
 const adminDialog = document.getElementById('admin-dialog');
 const presetDialog = document.getElementById('preset-dialog');
 
@@ -78,7 +76,6 @@ async function teardownSessionAudio() {
     await engine.reset();
     ui.clearToDropzone();
   }
-  if (urlDialog.open) urlDialog.close();
   if (adminDialog.open) adminDialog.close();
   if (presetDialog.open) presetDialog.close();
 }
@@ -183,8 +180,9 @@ authService.subscribe(async (state) => {
   // Approved member
   authView.hidden = true;
   pendingView.hidden = true;
-  playerTopbarActions.hidden = false;
-  if (engine.tracks.length > 0) {
+  const hasTracksLoaded = engine.tracks.length > 0;
+  playerTopbarActions.hidden = !hasTracksLoaded;
+  if (hasTracksLoaded) {
     loadView.hidden = true;
     playerView.hidden = false;
   } else {
@@ -734,92 +732,6 @@ engine.addEventListener('ended', () => {
   ui.syncAllState();
 });
 
-// --- Local File Loading & Drag-and-Drop (Approved Only) ---
-const fileInput = document.getElementById('file-input');
-const dropzone = document.getElementById('dropzone');
-
-async function handleFileList(files) {
-  if (!isApproved() || !files || !files.length) return;
-  ui.hideError();
-  try {
-    ui.showLoading('Dekodiere Audio-Stems…', 0, files.length);
-    await engine.decodeFiles(files, ({ current, total, label }) => {
-      ui.showLoading(`Dekodiere: ${label}`, current, total);
-    });
-  } catch (err) {
-    ui.showError(err.message || 'Unbekannter Fehler beim Laden der Dateien.');
-  } finally {
-    ui.hideLoading();
-    fileInput.value = '';
-  }
-}
-
-document.getElementById('btn-pick-files').addEventListener('click', () => {
-  if (!isApproved()) return;
-  fileInput.click();
-});
-
-fileInput.addEventListener('change', () => {
-  handleFileList(fileInput.files);
-});
-
-dropzone.addEventListener('dragenter', (e) => {
-  e.preventDefault();
-  if (isApproved()) dropzone.classList.add('is-dragover');
-});
-
-dropzone.addEventListener('dragover', (e) => {
-  e.preventDefault();
-  if (isApproved()) dropzone.classList.add('is-dragover');
-});
-
-dropzone.addEventListener('dragleave', (e) => {
-  if (!dropzone.contains(e.relatedTarget)) {
-    dropzone.classList.remove('is-dragover');
-  }
-});
-
-dropzone.addEventListener('drop', (e) => {
-  e.preventDefault();
-  dropzone.classList.remove('is-dragover');
-  if (isApproved() && e.dataTransfer?.files?.length) {
-    handleFileList(e.dataTransfer.files);
-  }
-});
-
-window.addEventListener('dragover', (e) => {
-  e.preventDefault();
-});
-
-window.addEventListener('drop', (e) => {
-  e.preventDefault();
-  dropzone.classList.remove('is-dragover');
-  if (isApproved() && !loadView.hidden && e.dataTransfer?.files?.length && e.target !== dropzone) {
-    handleFileList(e.dataTransfer.files);
-  }
-});
-
-// --- Demo Stems Generator ---
-document.getElementById('btn-load-demo').addEventListener('click', async () => {
-  if (!isApproved()) return;
-  ui.hideError();
-  try {
-    ui.showLoading('Erzeuge Demo-Stems (120 BPM)…', 1, 1);
-    const ctx = await engine.ensureContext();
-    const demo = generateDemoStems(ctx);
-    engine.loadTracks(demo.tracks, {
-      title: demo.title,
-      manifestUrl: null,
-      defaultMarkers: demo.markers
-    });
-    ui.showToast('Demo-Stems geladen');
-  } catch (err) {
-    ui.showError(err.message || 'Demo-Stems konnten nicht erzeugt werden.');
-  } finally {
-    ui.hideLoading();
-  }
-});
-
 // --- Transport & Header Controls ---
 document.getElementById('btn-play-pause').addEventListener('click', () => {
   if (!isApproved()) return;
@@ -1302,42 +1214,7 @@ document.getElementById('btn-share-link').addEventListener('click', async () => 
   }
 });
 
-// --- URL & JSON Manifest Dialog ---
-const tabManifest = document.getElementById('tab-manifest');
-const tabUrls = document.getElementById('tab-urls');
-const panelManifest = document.getElementById('panel-manifest');
-const panelUrls = document.getElementById('panel-urls');
-const manifestUrlInput = document.getElementById('manifest-url-input');
-const urlsTitleInput = document.getElementById('urls-title-input');
-const urlsTextarea = document.getElementById('urls-textarea');
-const urlDialogError = document.getElementById('url-dialog-error');
-let activeUrlTab = 'manifest';
-
-function switchUrlTab(mode) {
-  activeUrlTab = mode;
-  const isManifest = mode === 'manifest';
-  tabManifest.classList.toggle('is-active', isManifest);
-  tabUrls.classList.toggle('is-active', !isManifest);
-  tabManifest.setAttribute('aria-selected', String(isManifest));
-  tabUrls.setAttribute('aria-selected', String(!isManifest));
-  panelManifest.hidden = !isManifest;
-  panelUrls.hidden = isManifest;
-  urlDialogError.hidden = true;
-}
-
-function openUrlDialog() {
-  if (!isApproved()) return;
-  urlDialogError.hidden = true;
-  urlDialog.showModal();
-}
-
-tabManifest.addEventListener('click', () => switchUrlTab('manifest'));
-tabUrls.addEventListener('click', () => switchUrlTab('urls'));
-document.getElementById('btn-open-url-dialog').addEventListener('click', openUrlDialog);
-document.getElementById('btn-load-url-start').addEventListener('click', openUrlDialog);
-document.getElementById('btn-close-url-dialog').addEventListener('click', () => urlDialog.close());
-document.getElementById('btn-cancel-url-dialog').addEventListener('click', () => urlDialog.close());
-
+// --- JSON Manifest Auto-Loading (Share Link Support) ---
 async function loadFromManifestUrl(manifestUrl) {
   ui.hideError();
   let response;
@@ -1396,54 +1273,9 @@ function clearManifestQueryParam() {
   window.history.replaceState(null, '', url.toString());
 }
 
-document.getElementById('url-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  if (!isApproved()) return;
-  urlDialogError.hidden = true;
-
-  try {
-    if (activeUrlTab === 'manifest') {
-      const rawUrl = manifestUrlInput.value.trim();
-      if (!rawUrl) {
-        throw new Error('Bitte eine gültige Manifest-URL eingeben.');
-      }
-      const validated = new URL(rawUrl).href;
-      urlDialog.close();
-      await loadFromManifestUrl(validated);
-    } else {
-      const entries = parseManualUrlLines(urlsTextarea.value);
-      if (!entries.length) {
-        throw new Error('Bitte mindestens eine Stem-URL eingeben.');
-      }
-      for (const entry of entries) {
-        entry.url = new URL(entry.url).href;
-      }
-      urlDialog.close();
-      ui.showLoading('Lade Online-Stems…', 0, entries.length);
-      await engine.fetchAndDecodeUrls(entries, {
-        title: urlsTitleInput.value.trim() || undefined,
-        manifestUrl: null,
-        onProgress: ({ current, total, label }) => {
-          ui.showLoading(`Lade: ${label}`, current, total);
-        }
-      });
-      clearManifestQueryParam();
-    }
-  } catch (err) {
-    if (urlDialog.open) {
-      urlDialogError.textContent = err.message || 'Ungültige Eingabe.';
-      urlDialogError.hidden = false;
-    } else {
-      ui.showError(err.message || 'Fehler beim Laden der URLs.');
-    }
-  } finally {
-    ui.hideLoading();
-  }
-});
-
 // --- Keyboard Shortcuts (Approved & Active Player Only) ---
 document.addEventListener('keydown', (e) => {
-  if (!isApproved() || urlDialog.open || adminDialog.open || presetDialog.open || !engine.tracks.length) return;
+  if (!isApproved() || adminDialog.open || presetDialog.open || !engine.tracks.length) return;
   const tag = document.activeElement?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
     if (tag === 'INPUT' && document.activeElement.type === 'range' && e.code !== 'Space') {
@@ -1506,7 +1338,6 @@ async function maybeAutoLoadManifestFromUrl() {
   if (!manifestParam) return;
   try {
     const validated = new URL(manifestParam).href;
-    manifestUrlInput.value = validated;
     await loadFromManifestUrl(validated);
   } catch (err) {
     ui.showError(err.message || 'Share-Manifest konnte nicht geladen werden.');

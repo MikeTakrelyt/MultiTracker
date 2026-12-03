@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#0b0e14">
-  <title>MultiTracker – Geschützter Multitrack Stem Player</title>
+  <title>MultiTracker – Web Audio Stem Player</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e14'/%3E%3Crect x='12' y='18' width='8' height='28' rx='3' fill='%2338bdf8'/%3E%3Crect x='28' y='10' width='8' height='44' rx='3' fill='%2322c55e'/%3E%3Crect x='44' y='24' width='8' height='22' rx='3' fill='%23f59e0b'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="./css/styles.css">
   <script type="module" src="./js/app.js"></script>
@@ -18,7 +18,7 @@
         </div>
         <div class="brand-text">
           <span class="brand-title">MultiTracker</span>
-          <span class="brand-subtitle">Geschützter Web Audio Stem Player</span>
+          <span class="brand-subtitle">Web Audio Stem Player</span>
         </div>
         <span id="song-title-badge" class="song-badge" hidden></span>
       </div>
@@ -55,10 +55,6 @@
             title="Share-Link mit diesem Song-Manifest kopieren"
           >
             Link teilen
-          </button>
-
-          <button type="button" id="btn-open-url-dialog" class="btn btn-secondary">
-            URL laden
           </button>
 
           <button
@@ -216,14 +212,14 @@
         </div>
       </section>
 
-      <!-- Start / Band Library + Dropzone View (Approved Members Only) -->
-      <section id="load-view" class="load-view" hidden aria-label="Band-Bibliothek und Stems laden">
+      <!-- Start / Band Library View (Approved Members Only) -->
+      <section id="load-view" class="load-view" hidden aria-label="Band-Bibliothek">
         <div class="start-stack">
-          <section id="band-library-card" class="library-card" aria-label="Geschützte Band-Songbibliothek">
+          <section id="band-library-card" class="library-card" aria-label="Band-Songbibliothek">
             <div class="library-header">
               <div>
                 <h2>Band-Songbibliothek</h2>
-                <p class="library-sub">Geschützte Songs &amp; Backing Tracks für freigeschaltete Bandmitglieder</p>
+                <p class="library-sub">Songs &amp; Backing Tracks für freigeschaltete Bandmitglieder</p>
               </div>
               <button type="button" id="btn-library-add-song" class="btn btn-accent btn-sm" hidden>
                 + Song hinzufügen
@@ -233,50 +229,6 @@
               <p class="library-empty">Lade Songbibliothek…</p>
             </div>
           </section>
-
-          <div id="dropzone" class="dropzone" tabindex="0">
-            <div class="dropzone-icon" aria-hidden="true">
-              <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M9 18V5l12-2v13"/>
-                <circle cx="6" cy="18" r="3"/>
-                <circle cx="18" cy="16" r="3"/>
-              </svg>
-            </div>
-            <h1>Lokale Stems oder Demo laden</h1>
-            <p class="dropzone-lead">
-              Audio-Dateien (<strong>MP3, WAV, OGG/Opus, FLAC, M4A</strong>) hierher ziehen oder auswählen.
-              Alle Spuren laufen über einen gemeinsamen <code>AudioContext</code> samplegenau synchron.
-            </p>
-
-            <input
-              type="file"
-              id="file-input"
-              class="sr-only"
-              multiple
-              accept="audio/*,.mp3,.wav,.ogg,.opus,.flac,.m4a"
-            >
-
-            <div class="dropzone-buttons">
-              <button type="button" id="btn-pick-files" class="btn btn-primary btn-lg">
-                Dateien auswählen
-              </button>
-              <button type="button" id="btn-load-demo" class="btn btn-accent btn-lg">
-                Demo-Stems laden
-              </button>
-              <button type="button" id="btn-load-url-start" class="btn btn-secondary btn-lg">
-                Aus URL / Manifest laden
-              </button>
-            </div>
-
-            <div class="dropzone-hints">
-              <div class="hint-chip">
-                <strong>REAPER-Tipp:</strong> Stems mit gleicher Startzeit (<code>00:00</code>) rendern; Spur mit „Click“ im Namen wird automatisch als Click erkannt.
-              </div>
-              <div class="hint-chip">
-                <strong>Proberaum:</strong> „Click L / Band R“ trennt Click (Links) und Band (Rechts) für In-Ear &amp; PA.
-              </div>
-            </div>
-          </div>
         </div>
       </section>
 
@@ -531,74 +483,6 @@
       </section>
     </main>
   </div>
-
-  <!-- Native Modal Dialog for External URLs & JSON Manifest -->
-  <dialog id="url-dialog" class="modal-dialog" closedby="any" aria-labelledby="url-dialog-title">
-    <div class="dialog-card">
-      <div class="dialog-header">
-        <h1 id="url-dialog-title">Externe Stems per URL laden</h1>
-        <button type="button" id="btn-close-url-dialog" class="btn btn-ghost btn-sm" aria-label="Dialog schließen">✕</button>
-      </div>
-
-      <div class="dialog-tabs" role="tablist" aria-label="Lademodus">
-        <button type="button" id="tab-manifest" class="tab-btn is-active" role="tab" aria-selected="true" aria-controls="panel-manifest">
-          JSON-Manifest
-        </button>
-        <button type="button" id="tab-urls" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-urls">
-          Einzel-URLs
-        </button>
-      </div>
-
-      <form id="url-form" class="dialog-body">
-        <div id="panel-manifest" class="tab-panel" role="tabpanel" aria-labelledby="tab-manifest">
-          <label for="manifest-url-input" class="field-label">Manifest-URL (<code>song.json</code>)</label>
-          <input
-            type="url"
-            id="manifest-url-input"
-            class="text-input"
-            placeholder="https://cdn.deine-band.de/songs/track1/manifest.json"
-            autofocus
-          >
-          <p class="field-help">
-            Beispielformat siehe <a href="./manifest.example.json" target="_blank" rel="noopener"><code>manifest.example.json</code></a>.
-            Nach dem Laden kannst du über <strong>„Link teilen“</strong> einen direkten Band-Link (<code>?manifest=...</code>) kopieren.
-          </p>
-        </div>
-
-        <div id="panel-urls" class="tab-panel" role="tabpanel" aria-labelledby="tab-urls" hidden>
-          <label for="urls-title-input" class="field-label">Song-Titel (optional)</label>
-          <input
-            type="text"
-            id="urls-title-input"
-            class="text-input"
-            placeholder="z. B. Probe Song 01"
-          >
-
-          <label for="urls-textarea" class="field-label">Stem-URLs (eine pro Zeile, optional <code>Spurname | URL</code>)</label>
-          <textarea
-            id="urls-textarea"
-            class="textarea-input mono"
-            rows="6"
-            placeholder="01_Click | https://cdn.deine-band.de/01_Click.ogg&#10;02_Drums | https://cdn.deine-band.de/02_Drums.ogg&#10;https://cdn.deine-band.de/03_Bass.ogg"
-          ></textarea>
-        </div>
-
-        <aside class="cors-notice">
-          <strong>Wichtiger CORS-Hinweis:</strong>
-          Web Audio lädt Dateien über <code>fetch()</code>. Dein Host (z. B. Cloudflare R2, S3 oder eigener Webserver) muss den Header
-          <code>Access-Control-Allow-Origin</code> für diese Seite (oder <code>*</code>) senden.
-          Eine fertige R2-CORS-Vorlage steht in der <code>README.md</code>.
-        </aside>
-
-        <p id="url-dialog-error" class="dialog-error" role="alert" hidden></p>
-
-        <div class="dialog-actions">
-          <button type="button" id="btn-cancel-url-dialog" class="btn btn-ghost">Abbrechen</button>
-          <button type="submit" id="btn-submit-url-dialog" class="btn btn-primary">Stems laden</button>
-        </div>
-      </form>
-    </div>
-  </dialog>
 
   <!-- Native Modal Dialog for Admin Management & Protected Songs -->
   <dialog id="admin-dialog" class="modal-dialog modal-dialog-lg" closedby="any" aria-labelledby="admin-dialog-title">

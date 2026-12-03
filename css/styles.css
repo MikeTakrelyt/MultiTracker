@@ -527,7 +527,7 @@ body {
   gap: 8px;
 }
 
-/* --- Band Song Library & Dropzone View --- */
+/* --- Band Song Library Start View --- */
 .load-view {
   flex: 1;
   display: flex;
@@ -621,78 +621,6 @@ body {
   display: flex;
   align-items: center;
   gap: 6px;
-}
-
-.dropzone {
-  width: 100%;
-  padding: 28px 24px;
-  border-radius: var(--radius-lg);
-  border: 2px dashed var(--border-strong);
-  background: radial-gradient(circle at top, rgba(56, 189, 248, 0.08), transparent 60%),
-    var(--bg-surface);
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
-}
-
-.dropzone.is-dragover {
-  border-color: var(--accent);
-  background: rgba(56, 189, 248, 0.12);
-}
-
-.dropzone-icon {
-  display: grid;
-  place-items: center;
-  width: 64px;
-  height: 64px;
-  border-radius: 50%;
-  background: rgba(56, 189, 248, 0.12);
-  color: var(--accent);
-}
-
-.dropzone h1 {
-  margin: 0;
-  font-size: 1.32rem;
-}
-
-.dropzone-lead {
-  margin: 0;
-  max-width: 560px;
-  color: var(--text-secondary);
-  font-size: 0.9rem;
-}
-
-.dropzone-buttons {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 10px;
-  margin-top: 4px;
-}
-
-.dropzone-hints {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 10px;
-  width: 100%;
-  margin-top: 8px;
-  text-align: left;
-}
-
-.hint-chip {
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  background: rgba(13, 18, 26, 0.75);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-secondary);
-  font-size: 0.8rem;
-}
-
-.hint-chip strong {
-  color: var(--text-primary);
 }
 
 /* --- Transport & Waveform --- */
