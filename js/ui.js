@@ -244,12 +244,12 @@ export class UIController {
         <div class="strip-fader-meter">
           <div class="fader-column">
             <div class="fader-scale" aria-hidden="true">
-              <span>200%</span>
               <span class="scale-unity">100%</span>
+              <span>50%</span>
               <span>0%</span>
             </div>
             <div class="fader-wrap">
-              <input type="range" id="${faderId}" class="fader-input" min="0" max="200" step="1" value="100" aria-label="Lautstärke für ${this._escapeAttr(track.name)}">
+              <input type="range" id="${faderId}" class="fader-input" min="0" max="100" step="1" value="100" aria-label="Lautstärke für ${this._escapeAttr(track.name)}">
             </div>
           </div>
 
@@ -292,9 +292,9 @@ export class UIController {
         const linear = pct / 100;
         this.engine.setTrackVolume(track.id, linear);
         const dbText = formatDb(linear);
-        syncRangeInput(faderInput, `${pct} Prozent (${dbText})`, pct > 100);
+        syncRangeInput(faderInput, `${pct} Prozent (${dbText})`, false);
         readoutPct.textContent = `${pct} %`;
-        readoutPct.classList.toggle('is-boosted', pct > 100);
+        readoutPct.classList.remove('is-boosted');
         readoutDb.textContent = dbText;
       };
 
@@ -404,9 +404,9 @@ export class UIController {
       const volPct = Math.round(track.volume * 100);
       const dbText = formatDb(track.volume);
       refs.faderInput.value = String(volPct);
-      syncRangeInput(refs.faderInput, `${volPct} Prozent (${dbText})`, volPct > 100);
+      syncRangeInput(refs.faderInput, `${volPct} Prozent (${dbText})`, false);
       refs.readoutPct.textContent = `${volPct} %`;
-      refs.readoutPct.classList.toggle('is-boosted', volPct > 100);
+      refs.readoutPct.classList.remove('is-boosted');
       refs.readoutDb.textContent = dbText;
 
       const effectivePan = this.engine.getEffectivePan(track);

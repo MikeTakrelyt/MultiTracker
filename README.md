@@ -40,8 +40,8 @@ Falls du Stems direkt über den Admin-Dialog in Firebase Storage (`/mt_songs/`) 
 ## Audio-Funktionen des Players
 
 - **Samplegenauer Multi-Stem-Sync:** Gemeinsamer `AudioContext` für MP3, WAV, OGG/Opus, FLAC, M4A – kein Auseinanderdriften bei Play, Pause, Stop, Seek oder Loop.
-- **Kanalzüge pro Spur:** Lautstärke-Fader (**0 % bis 200 %** / `+6.0 dB` Boost), **Mute (`M`)**, **Solo (`S`)** mit echter DAW-Solo/Mute-Logik, **Stereo-Panning (`L/R`)**, **Echtzeit-Peak-Meter** (Post-Fader) mit Peak-Hold & Clip-LED sowie **Click-Markierung (`CLK`)**.
-- **Master-Kanalzug:** Master-Fader (`0–200 %`), Stereo **L/R Peak-Meter** (über `ChannelSplitterNode`), Clip-Warnung und *Mix zurücksetzen*.
+- **Kanalzüge pro Spur:** Lautstärke-Fader (**0 % bis 100 %**), **Mute (`M`)**, **Solo (`S`)** mit echter DAW-Solo/Mute-Logik, **Stereo-Panning (`L/R`)**, **Echtzeit-Peak-Meter** (Post-Fader) mit Peak-Hold & Clip-LED sowie **Click-Markierung (`CLK`)**.
+- **Master-Kanalzug:** Master-Fader (`0–200 %` / `+6.0 dB` Boost), Stereo **L/R Peak-Meter** (über `ChannelSplitterNode`), Clip-Warnung und *Mix zurücksetzen*.
 - **Proberaum-Modus „Click L / Band R“:** Routet alle markierten Click-Spuren hart nach **Links (`-1`)** (In-Ear/Drummer) und alle übrigen Band-Spuren hart nach **Rechts (`+1`)** (PA). Beim Ausschalten werden die vorherigen Pan-Werte wiederhergestellt.
 - **Transport, Wellenform & A/B-Loop:** Summen-Wellenform mit Klick-/Drag-Scrubbing und nahtlosem A/B-Loop.
 - **Song-Struktur-Marker & Teil-Loop:** Marker für `Intro`, `Verse`, `Pre-Chorus`, `Chorus`, `Bridge`, `Solo`, `Outro` (oder eigene Namen) setzen, direkt in der Wellenform sehen, per Klick (oder `Shift+Klick` für zusammenhängende Bereiche) markieren und mit **„Teil loopen“** nahtlos üben. Admins können Marker zusätzlich für alle Bandmitglieder in Firestore speichern.

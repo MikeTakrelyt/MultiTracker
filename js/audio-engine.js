@@ -334,7 +334,7 @@ export class AudioEngine extends EventTarget {
       for (const track of this.tracks) {
         const match = byName.get(track.name);
         if (!match) continue;
-        if (typeof match.volume === 'number') track.volume = Math.max(0, Math.min(2, match.volume));
+        if (typeof match.volume === 'number') track.volume = Math.max(0, Math.min(1, match.volume));
         if (typeof match.pan === 'number') track.pan = Math.max(-1, Math.min(1, match.pan));
         if (typeof match.mute === 'boolean') track.mute = match.mute;
         if (typeof match.solo === 'boolean') track.solo = match.solo;
@@ -806,10 +806,10 @@ export class AudioEngine extends EventTarget {
     return this.tracks.find((t) => t.id === trackId) || null;
   }
 
-  setTrackVolume(trackId, value0to2) {
+  setTrackVolume(trackId, value0to1) {
     const track = this._getTrack(trackId);
     if (!track) return;
-    track.volume = Math.max(0, Math.min(2, value0to2));
+    track.volume = Math.max(0, Math.min(1, value0to1));
     this._applyRoutingAndGains();
     this._persistMix();
   }

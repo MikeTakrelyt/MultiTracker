@@ -1193,9 +1193,10 @@ body {
   align-items: center;
   justify-content: center;
   width: 36px;
+  height: 190px;
 }
 
-.fader-wrap::before {
+.master-strip .fader-wrap::before {
   content: "";
   position: absolute;
   left: 2px;
@@ -1267,9 +1268,10 @@ input[type="range"].fader-input {
   writing-mode: vertical-lr;
   direction: rtl;
   --slider-direction: to top;
-  inline-size: 2.25rem;
-  block-size: 100%;
-  min-block-size: 185px;
+  inline-size: 100%;
+  min-inline-size: 185px;
+  block-size: 2.25rem;
+  min-block-size: 0;
   --slider-thumb-size: 1.45rem;
 }
 
@@ -1286,8 +1288,8 @@ input[type="range"]::-webkit-slider-runnable-track {
 }
 
 input[type="range"].fader-input::-webkit-slider-runnable-track {
-  inline-size: var(--slider-track-size);
-  block-size: 100%;
+  inline-size: 100%;
+  block-size: var(--slider-track-size);
 }
 
 input[type="range"]::-webkit-slider-thumb {
@@ -1303,10 +1305,10 @@ input[type="range"]::-webkit-slider-thumb {
 }
 
 input[type="range"].fader-input::-webkit-slider-thumb {
-  inline-size: 1.75rem;
-  block-size: 1rem;
-  margin-block-start: 0;
-  margin-inline-start: calc((var(--slider-track-size) - 1.75rem) / 2);
+  inline-size: 1rem;
+  block-size: 1.75rem;
+  margin-inline-start: 0;
+  margin-block-start: calc((var(--slider-track-size) - 1.75rem) / 2);
 }
 
 /* Firefox Rules */
@@ -1318,8 +1320,8 @@ input[type="range"]::-moz-range-track {
 }
 
 input[type="range"].fader-input::-moz-range-track {
-  inline-size: var(--slider-track-size);
-  block-size: 100%;
+  inline-size: 100%;
+  block-size: var(--slider-track-size);
 }
 
 input[type="range"]::-moz-range-progress {
@@ -1329,7 +1331,8 @@ input[type="range"]::-moz-range-progress {
 }
 
 input[type="range"].fader-input::-moz-range-progress {
-  inline-size: var(--slider-track-size);
+  inline-size: auto;
+  block-size: var(--slider-track-size);
 }
 
 input[type="range"]::-moz-range-thumb {
@@ -1341,8 +1344,8 @@ input[type="range"]::-moz-range-thumb {
 }
 
 input[type="range"].fader-input::-moz-range-thumb {
-  inline-size: 1.75rem;
-  block-size: 1rem;
+  inline-size: 1rem;
+  block-size: 1.75rem;
 }
 
 /* --- Peak Meters --- */
@@ -1779,7 +1782,7 @@ dialog.modal-dialog::backdrop {
     height: 44px;
   }
 
-  .fader-wrap::before {
+  .master-strip .fader-wrap::before {
     left: 50%;
     right: auto;
     top: 4px;
@@ -1793,6 +1796,7 @@ dialog.modal-dialog::backdrop {
     direction: ltr;
     --slider-direction: to right;
     inline-size: 100%;
+    min-inline-size: 0;
     block-size: 2.75rem;
     min-block-size: 0;
   }
