@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -25,9 +26,10 @@ import {
   db,
   getR2UploadWorkerUrl,
   storage
-} from './firebase-config.js?v=20261203c';
+} from './firebase-config.js?v=20261203f';
 
 const CLICK_NAME_REGEX = /click|klick|metronom|cue|count/i;
+const ACTIVITY_TYPES = new Set(['app_open', 'song_open', 'song_play', 'preset_save']);
 
 function serializeCombinedMarkers(markers, clickCues = []) {
   const structureList = (Array.isArray(markers) ? markers : []).map((m) => ({
@@ -129,6 +131,55 @@ export class LibraryService {
 
   async deleteUserProfile(uid) {
     await deleteDoc(doc(db, COLLECTIONS.USERS, uid));
+  }
+
+  /**
+   * Logs an approved band member action into `mt_activity`.
+   * Fails silently so logging never interrupts playback or UI flows.
+   */
+  async logActivity({ uid, displayName, email, type, songTitle = '', detail = '' }) {
+    if (!uid || !ACTIVITY_TYPES.has(type)) return;
+    const cleanUid = String(uid).slice(0, 128);
+    const cleanEmail = String(email || '').trim().slice(0, 254);
+    const cleanName = (String(displayName || '').trim() || cleanEmail || 'Bandmitglied').slice(0, 80);
+    const payload = {
+      uid: cleanUid,
+      displayName: cleanName,
+      email: cleanEmail,
+      type,
+      songTitle: String(songTitle || '').trim().slice(0, 120),
+      detail: String(detail || '').trim().slice(0, 120),
+      createdAt: serverTimestamp()
+    };
+
+    try {
+      await setDoc(doc(collection(db, COLLECTIONS.ACTIVITY)), payload);
+    } catch {
+      // Ignore logging errors (e.g. rules not updated yet or offline).
+    }
+  }
+
+  /**
+   * Subscribes to the newest band activity events (admin-only per security rules).
+   * @param {(items: Array<object>) => void} onUpdate
+   * @param {(err: Error) => void} [onError]
+   * @param {number} [maxItems]
+   * @returns {() => void}
+   */
+  subscribeActivity(onUpdate, onError = () => {}, maxItems = 60) {
+    const q = query(
+      collection(db, COLLECTIONS.ACTIVITY),
+      orderBy('createdAt', 'desc'),
+      limit(maxItems)
+    );
+    return onSnapshot(
+      q,
+      (snap) => {
+        const items = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        onUpdate(items);
+      },
+      (err) => onError(err)
+    );
   }
 
   /**

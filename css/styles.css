@@ -1756,7 +1756,7 @@ dialog.modal-dialog::backdrop {
 
 .dialog-tabs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
   gap: 6px;
   padding: 12px 18px 0;
 }
@@ -1939,6 +1939,121 @@ dialog.modal-dialog::backdrop {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+/* --- Admin Activity Log --- */
+.admin-activity-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.admin-activity-summary:empty {
+  display: none;
+}
+
+.activity-member-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: #0d121a;
+  border: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.activity-member-name {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.activity-member-meta {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.admin-activity-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+.activity-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: #0d121a;
+  border: 1px solid var(--border-subtle);
+}
+
+.activity-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 0.82rem;
+}
+
+.activity-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.activity-badge.is-open {
+  background: rgba(56, 189, 248, 0.18);
+  color: #bae6fd;
+}
+
+.activity-badge.is-song {
+  background: rgba(129, 140, 248, 0.2);
+  color: #c7d2fe;
+}
+
+.activity-badge.is-play {
+  background: rgba(34, 197, 94, 0.18);
+  color: #bbf7d0;
+}
+
+.activity-badge.is-preset {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fde68a;
+}
+
+.activity-actor {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.activity-target {
+  color: var(--text-secondary);
+}
+
+.activity-time {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .admin-files-preview {

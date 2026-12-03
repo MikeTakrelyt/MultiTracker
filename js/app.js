@@ -1,7 +1,7 @@
 import { AudioEngine } from './audio-engine.js?v=20261203c';
-import { AuthService } from './auth.js?v=20261203c';
-import { ADMIN_EMAIL, R2_UPLOAD_WORKER_URL, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261203c';
-import { LibraryService } from './library.js?v=20261203c';
+import { AuthService } from './auth.js?v=20261203f';
+import { ADMIN_EMAIL, R2_UPLOAD_WORKER_URL, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261203f';
+import { LibraryService } from './library.js?v=20261203f';
 import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261203c';
 import { UIController, formatUreiOffset, syncRangeInput } from './ui.js?v=20261203d';
 import { WaveformView } from './waveform.js?v=20261203e';
@@ -19,9 +19,13 @@ const ui = new UIController(engine, waveform);
 let currentAuth = authService.state;
 let unsubSongs = null;
 let unsubUsers = null;
+let unsubActivity = null;
 let unsubPrivatePresets = null;
 let privatePresetsLocalOnly = false;
 let handledInitialManifest = false;
+let loggedSessionOpenUid = null;
+const lastPlayLogBySong = new Map();
+const PLAY_LOG_COOLDOWN_MS = 180_000;
 
 const isApproved = () => currentAuth.status === 'approved';
 
@@ -61,10 +65,60 @@ function clearFirestoreListeners() {
     unsubUsers();
     unsubUsers = null;
   }
+  if (unsubActivity) {
+    unsubActivity();
+    unsubActivity = null;
+  }
   if (unsubPrivatePresets) {
     unsubPrivatePresets();
     unsubPrivatePresets = null;
   }
+}
+
+function recordMemberActivity(type, { songTitle = '', detail = '' } = {}) {
+  if (!isApproved() || !currentAuth.user || currentAuth.rulesSetupNeeded) return;
+  const displayName =
+    currentAuth.profile?.displayName ||
+    currentAuth.user.displayName ||
+    currentAuth.user.email ||
+    'Bandmitglied';
+  const email = currentAuth.profile?.email || currentAuth.user.email || '';
+  void libraryService.logActivity({
+    uid: currentAuth.user.uid,
+    displayName,
+    email,
+    type,
+    songTitle,
+    detail
+  });
+}
+
+function recordSongPlayIfDue() {
+  if (!engine.tracks.length) return;
+  const songKey = engine.bandSongId || engine.songId || engine.songTitle || '__unknown__';
+  const now = Date.now();
+  const prev = lastPlayLogBySong.get(songKey) || 0;
+  if (now - prev < PLAY_LOG_COOLDOWN_MS) return;
+  lastPlayLogBySong.set(songKey, now);
+  recordMemberActivity('song_play', { songTitle: engine.songTitle || '' });
+}
+
+function formatActivityTimestamp(ts) {
+  const date = ts?.toDate?.() || (ts instanceof Date ? ts : null);
+  if (!date || Number.isNaN(date.getTime())) return 'Gerade eben';
+  const diffMs = Date.now() - date.getTime();
+  if (diffMs >= 0 && diffMs < 60_000) return 'Gerade eben';
+  if (diffMs >= 0 && diffMs < 3_600_000) {
+    return `vor ${Math.max(1, Math.floor(diffMs / 60_000))} Min.`;
+  }
+  const timeStr = date.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const dateStart = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  if (dateStart === todayStart) return `Heute, ${timeStr}`;
+  if (dateStart === todayStart - 86_400_000) return `Gestern, ${timeStr}`;
+  const dateStr = date.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: '2-digit' });
+  return `${dateStr}, ${timeStr}`;
 }
 
 async function teardownSessionAudio() {
@@ -119,6 +173,8 @@ authService.subscribe(async (state) => {
   if (state.status === 'signed_out') {
     clearFirestoreListeners();
     handledInitialManifest = false;
+    loggedSessionOpenUid = null;
+    lastPlayLogBySong.clear();
     await teardownSessionAudio();
 
     authView.hidden = false;
@@ -209,6 +265,26 @@ authService.subscribe(async (state) => {
       (users) => renderAdminUsers(users),
       () => renderAdminUsers([], 'Nutzerliste konnte nicht geladen werden.')
     );
+  }
+
+  if (state.isAdmin && !unsubActivity && !state.rulesSetupNeeded) {
+    unsubActivity = libraryService.subscribeActivity(
+      (items) => renderAdminActivity(items),
+      (err) => {
+        const isPerm = err?.code === 'permission-denied';
+        renderAdminActivity(
+          [],
+          isPerm
+            ? 'Aktivitätslog ist in Firestore noch nicht freigeschaltet: Bitte die mt_activity-Regel aus firestore.rules in der Firebase Console (unserrezeptbuch-ce759) ergänzen und veröffentlichen.'
+            : 'Aktivitäten konnten nicht geladen werden.'
+        );
+      }
+    );
+  }
+
+  if (!state.rulesSetupNeeded && state.user && loggedSessionOpenUid !== state.user.uid) {
+    loggedSessionOpenUid = state.user.uid;
+    recordMemberActivity('app_open');
   }
 
   if (!handledInitialManifest) {
@@ -437,9 +513,13 @@ async function loadBandSong(song) {
 // --- Admin Dialog & Member Management ---
 const tabAdminUsers = document.getElementById('tab-admin-users');
 const tabAdminSongs = document.getElementById('tab-admin-songs');
+const tabAdminActivity = document.getElementById('tab-admin-activity');
 const panelAdminUsers = document.getElementById('panel-admin-users');
 const panelAdminSongs = document.getElementById('panel-admin-songs');
+const panelAdminActivity = document.getElementById('panel-admin-activity');
 const adminUsersList = document.getElementById('admin-users-list');
+const adminActivitySummary = document.getElementById('admin-activity-summary');
+const adminActivityList = document.getElementById('admin-activity-list');
 const adminSongForm = document.getElementById('admin-song-form');
 const adminSongTitle = document.getElementById('admin-song-title');
 const adminSongBpm = document.getElementById('admin-song-bpm');
@@ -463,13 +543,18 @@ const adminR2WorkerUrlInput = document.getElementById('admin-r2-worker-url');
 let adminSongMode = 'storage';
 
 function switchAdminTab(tab) {
-  const isUsers = tab === 'users';
-  tabAdminUsers.classList.toggle('is-active', isUsers);
-  tabAdminSongs.classList.toggle('is-active', !isUsers);
-  tabAdminUsers.setAttribute('aria-selected', String(isUsers));
-  tabAdminSongs.setAttribute('aria-selected', String(!isUsers));
-  panelAdminUsers.hidden = !isUsers;
-  panelAdminSongs.hidden = isUsers;
+  const activeTab = tab === 'songs' || tab === 'activity' ? tab : 'users';
+  const tabs = [
+    ['users', tabAdminUsers, panelAdminUsers],
+    ['songs', tabAdminSongs, panelAdminSongs],
+    ['activity', tabAdminActivity, panelAdminActivity]
+  ];
+  for (const [key, btn, panel] of tabs) {
+    const active = key === activeTab;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', String(active));
+    panel.hidden = !active;
+  }
   adminDialogError.hidden = true;
 }
 
@@ -525,6 +610,7 @@ adminSongFiles.addEventListener('change', renderAdminFilesPreview);
 
 tabAdminUsers.addEventListener('click', () => switchAdminTab('users'));
 tabAdminSongs.addEventListener('click', () => switchAdminTab('songs'));
+tabAdminActivity.addEventListener('click', () => switchAdminTab('activity'));
 btnSongModeExternal.addEventListener('click', () => setAdminSongMode('external'));
 btnSongModeStorage.addEventListener('click', () => setAdminSongMode('storage'));
 btnOpenAdmin.addEventListener('click', () => openAdminDialog('users'));
@@ -639,6 +725,99 @@ function renderAdminUsers(users, errorText = '') {
   }
 }
 
+const ACTIVITY_META = {
+  app_open: { label: 'App geöffnet', badgeClass: 'is-open' },
+  song_open: { label: 'Song geladen', badgeClass: 'is-song' },
+  song_play: { label: 'Wiedergabe', badgeClass: 'is-play' },
+  preset_save: { label: 'Version', badgeClass: 'is-preset' }
+};
+
+function renderAdminActivity(items, errorText = '') {
+  adminActivitySummary.innerHTML = '';
+  adminActivityList.innerHTML = '';
+
+  if (errorText) {
+    const p = document.createElement('p');
+    p.className = 'library-empty';
+    p.textContent = errorText;
+    adminActivityList.appendChild(p);
+    return;
+  }
+
+  if (!items.length) {
+    const p = document.createElement('p');
+    p.className = 'library-empty';
+    p.textContent = 'Noch keine Aktivitäten aufgezeichnet.';
+    adminActivityList.appendChild(p);
+    return;
+  }
+
+  const latestByMember = new Map();
+  for (const item of items) {
+    const key = item.uid || item.email || item.displayName || item.id;
+    if (!latestByMember.has(key)) {
+      latestByMember.set(key, item);
+    }
+  }
+
+  for (const latest of latestByMember.values()) {
+    const chip = document.createElement('div');
+    chip.className = 'activity-member-chip';
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'activity-member-name';
+    nameEl.textContent = latest.displayName || latest.email || 'Bandmitglied';
+
+    const timeEl = document.createElement('span');
+    timeEl.className = 'activity-member-meta';
+    timeEl.textContent = `Zuletzt: ${formatActivityTimestamp(latest.createdAt)}`;
+
+    const meta = ACTIVITY_META[latest.type] || { label: latest.type || 'Aktion', badgeClass: 'is-open' };
+    const actionEl = document.createElement('span');
+    actionEl.className = 'activity-member-meta';
+    actionEl.textContent = latest.songTitle ? `${meta.label}: ${latest.songTitle}` : meta.label;
+
+    chip.append(nameEl, timeEl, actionEl);
+    adminActivitySummary.appendChild(chip);
+  }
+
+  for (const item of items) {
+    const meta = ACTIVITY_META[item.type] || { label: item.type || 'Aktion', badgeClass: 'is-open' };
+    const row = document.createElement('div');
+    row.className = 'activity-row';
+
+    const main = document.createElement('div');
+    main.className = 'activity-main';
+
+    const badge = document.createElement('span');
+    badge.className = `activity-badge ${meta.badgeClass}`;
+    badge.textContent = meta.label;
+
+    const actor = document.createElement('span');
+    actor.className = 'activity-actor';
+    actor.textContent = item.displayName || item.email || 'Bandmitglied';
+
+    main.append(badge, actor);
+
+    const targetParts = [];
+    if (item.songTitle) targetParts.push(`„${item.songTitle}“`);
+    if (item.detail) targetParts.push(item.detail);
+    if (targetParts.length) {
+      const target = document.createElement('span');
+      target.className = 'activity-target';
+      target.textContent = `· ${targetParts.join(' · ')}`;
+      main.appendChild(target);
+    }
+
+    const timeEl = document.createElement('span');
+    timeEl.className = 'activity-time mono';
+    timeEl.textContent = formatActivityTimestamp(item.createdAt);
+
+    row.append(main, timeEl);
+    adminActivityList.appendChild(row);
+  }
+}
+
 adminSongForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   if (!isApproved() || !currentAuth.isAdmin) return;
@@ -717,6 +896,7 @@ adminSongForm.addEventListener('submit', async (e) => {
 engine.addEventListener('tracksloaded', (e) => {
   ui.renderLoadedSong();
   subscribePrivatePresetsForSong();
+  recordMemberActivity('song_open', { songTitle: engine.songTitle || '' });
   if (e.detail?.restoredMix) {
     ui.showToast('Gespeicherter Mix wiederhergestellt');
   }
@@ -735,8 +915,12 @@ engine.addEventListener('ended', () => {
 // --- Transport & Header Controls ---
 document.getElementById('btn-play-pause').addEventListener('click', () => {
   if (!isApproved()) return;
-  if (engine.isPlaying) engine.pause();
-  else engine.play();
+  if (engine.isPlaying) {
+    engine.pause();
+  } else {
+    engine.play();
+    recordSongPlayIfDue();
+  }
 });
 
 document.getElementById('btn-stop').addEventListener('click', () => {
@@ -1153,6 +1337,10 @@ document.getElementById('preset-form').addEventListener('submit', async (e) => {
       engine._persistMix();
       ui.syncAllState();
       presetDialog.close();
+      recordMemberActivity('preset_save', {
+        songTitle: engine.songTitle || '',
+        detail: `Band: ${name}`
+      });
       ui.showToast(`Band-Version „${name}“ für alle gespeichert`);
     } else {
       const songKey = engine.songId;
@@ -1172,6 +1360,10 @@ document.getElementById('preset-form').addEventListener('submit', async (e) => {
         engine._persistMix();
         ui.syncAllState();
         presetDialog.close();
+        recordMemberActivity('preset_save', {
+          songTitle: engine.songTitle || '',
+          detail: name
+        });
         ui.showToast(`Lokal gespeichert („${name}“) – für Geräte-Sync mt_presets Rules ergänzen`);
       } else {
         const matched = ui.privatePresets.find(
@@ -1188,6 +1380,10 @@ document.getElementById('preset-form').addEventListener('submit', async (e) => {
         engine._persistMix();
         ui.syncAllState();
         presetDialog.close();
+        recordMemberActivity('preset_save', {
+          songTitle: engine.songTitle || '',
+          detail: name
+        });
         ui.showToast(`Private Version „${name}“ gespeichert`);
       }
     }
@@ -1362,8 +1558,12 @@ document.addEventListener('keydown', (e) => {
   switch (e.code) {
     case 'Space':
       e.preventDefault();
-      if (engine.isPlaying) engine.pause();
-      else engine.play();
+      if (engine.isPlaying) {
+        engine.pause();
+      } else {
+        engine.play();
+        recordSongPlayIfDue();
+      }
       break;
     case 'Home':
       e.preventDefault();

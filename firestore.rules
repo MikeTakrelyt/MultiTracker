@@ -4,16 +4,16 @@ rules_version = '2';
 // Merge-Ready Cloud Firestore Security Rules — MultiTracker
 // =============================================================================
 // Target Firebase Project : unserrezeptbuch-ce759 (Standard `(default)` database)
-// Collections Managed     : mt_users, mt_users/{uid}/mt_presets, mt_songs
+// Collections Managed     : mt_users, mt_users/{uid}/mt_presets, mt_songs, mt_activity
 //
 // IMPORTANT MERGE INSTRUCTIONS:
 // MultiTracker shares the Firebase project `unserrezeptbuch-ce759` with an
 // active application (`UnserRezeptbuch`). When merging these rules in the
 // Firebase Console:
 //   1. DO NOT overwrite the existing `UnserRezeptbuch` match blocks or helpers.
-//   2. Copy the `mt*` helper/validator functions and the `match /mt_users/{uid}`
-//      and `match /mt_songs/{songId}` blocks into your existing
-//      `match /databases/{database}/documents { ... }` block.
+//   2. Copy the `mt*` helper/validator functions and the `match /mt_users/{uid}`,
+//      `match /mt_songs/{songId}`, and `match /mt_activity/{activityId}` blocks
+//      into your existing `match /databases/{database}/documents { ... }` block.
 //   3. All MultiTracker helper and validator functions are prefixed with `mt`
 //      to avoid symbol collisions with `UnserRezeptbuch`.
 //   4. Keep the final default-deny `match /{document=**}` fallback at the
@@ -57,6 +57,17 @@ rules_version = '2';
 //   - snapshot    : map (required)
 //   - createdAt   : timestamp (required, immutable)
 //   - updatedAt   : timestamp (required)
+//
+// Collection: mt_activity
+// Document ID: {activityId}
+// Fields:
+//   - uid         : string (required, must match request.auth.uid, 1..128 chars)
+//   - displayName : string (required, 1..80 chars)
+//   - email       : string (required, 0..254 chars)
+//   - type        : string (required, 'app_open' | 'song_open' | 'song_play' | 'preset_save')
+//   - songTitle   : string (required, 0..120 chars)
+//   - detail      : string (required, 0..120 chars)
+//   - createdAt   : timestamp (required, must equal request.time)
 //
 // =============================================================================
 
@@ -167,6 +178,28 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function mtIsValidActivity(data) {
+      return mtHasOnlyAllowedFields(['uid', 'displayName', 'email', 'type', 'songTitle', 'detail', 'createdAt'])
+        && mtHasRequiredFields(['uid', 'displayName', 'email', 'type', 'songTitle', 'detail', 'createdAt'])
+        && data.uid is string
+        && data.uid == request.auth.uid
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && data.email is string
+        && data.email.size() <= 254
+        && data.type is string
+        && data.type in ['app_open', 'song_open', 'song_play', 'preset_save']
+        && data.songTitle is string
+        && data.songTitle.size() <= 120
+        && data.detail is string
+        && data.detail.size() <= 120
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
     // =========================================================================
     // Collection: mt_users
     // =========================================================================
@@ -252,6 +285,24 @@ service cloud.firestore {
         && request.resource.data.createdAt == resource.data.createdAt;
 
       // Only admins may delete songs.
+      allow delete: if mtIsAdmin();
+    }
+
+    // =========================================================================
+    // Collection: mt_activity
+    // =========================================================================
+
+    match /mt_activity/{activityId} {
+      // Only admins may read/query activity logs (contains PII: email).
+      allow read: if mtIsAdmin();
+
+      // Approved members (and admins) may log their own activity with server timestamp.
+      allow create: if mtIsApprovedMember() && mtIsValidActivity(request.resource.data);
+
+      // Activity entries are append-only.
+      allow update: if false;
+
+      // Only admins may delete activity entries.
       allow delete: if mtIsAdmin();
     }
 
