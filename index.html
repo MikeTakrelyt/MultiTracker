@@ -383,6 +383,65 @@
                 <span class="markers-hint">Steuert automatisch alle CLK-Spuren • Switch AUS = Click läuft durchgehend</span>
               </div>
             </div>
+
+            <div class="urei-click-section" aria-label="Synthetischer UREI 964 Click-Generator">
+              <div class="urei-toolbar">
+                <div class="urei-main-group">
+                  <button
+                    type="button"
+                    id="btn-urei-toggle"
+                    class="btn btn-sm btn-click-auto"
+                    aria-pressed="false"
+                    title="Synthetischen UREI-Click basierend auf Song-BPM ein-/ausschalten (folgt Click L / Band R & Auto-Click)"
+                  >
+                    <span class="mode-dot" aria-hidden="true"></span>
+                    <span>UREI Click: <strong id="urei-toggle-label">AUS</strong></span>
+                  </button>
+
+                  <div class="urei-vol-group">
+                    <label for="urei-volume" class="urei-vol-label">Pegel</label>
+                    <input
+                      type="range"
+                      id="urei-volume"
+                      class="urei-volume-slider"
+                      min="0"
+                      max="100"
+                      step="1"
+                      value="80"
+                      aria-label="UREI Click Lautstärke"
+                    >
+                    <span id="urei-volume-pct" class="mono urei-vol-pct">80 %</span>
+                  </div>
+                </div>
+
+                <div class="urei-grid-group">
+                  <select id="urei-meter" class="select-input" aria-label="UREI Taktart">
+                    <option value="4" selected>4/4</option>
+                    <option value="3">3/4</option>
+                    <option value="6">6/8</option>
+                    <option value="0">Ohne Akzent</option>
+                  </select>
+
+                  <select id="urei-subdivision" class="select-input" aria-label="UREI Unterteilung">
+                    <option value="1" selected>¼</option>
+                    <option value="2">⅛</option>
+                  </select>
+
+                  <div class="urei-offset-group" role="group" aria-label="Beat-1 Start-Offset">
+                    <button type="button" id="btn-urei-offset-minus" class="btn btn-sm btn-ghost" title="Click-Grid 5 ms nach vorne schieben">−5 ms</button>
+                    <button type="button" id="btn-urei-offset-reset" class="btn btn-sm btn-ghost mono urei-offset-readout" title="Aktueller Beat-1 Offset (Klick = auf 0 ms zurücksetzen)">+0 ms</button>
+                    <button type="button" id="btn-urei-offset-plus" class="btn btn-sm btn-ghost" title="Click-Grid 5 ms nach hinten schieben">+5 ms</button>
+                  </div>
+
+                  <button type="button" id="btn-urei-beat1-here" class="btn btn-sm btn-secondary" title="Aktuelle Wiedergabeposition als Beat 1 setzen">
+                    Beat 1 hier
+                  </button>
+                  <button type="button" id="btn-urei-offset-auto" class="btn btn-sm btn-ghost" title="Ersten Beat automatisch in den Stems erkennen">
+                    Auto
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
 
           <div id="presets-bar" class="presets-bar" aria-label="Mix-Versionen und Presets">

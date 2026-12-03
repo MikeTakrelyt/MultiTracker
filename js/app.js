@@ -3,7 +3,7 @@ import { AuthService } from './auth.js';
 import { ADMIN_EMAIL, R2_UPLOAD_WORKER_URL, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js';
 import { LibraryService } from './library.js';
 import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js';
-import { UIController } from './ui.js';
+import { UIController, formatUreiOffset, syncRangeInput } from './ui.js';
 import { WaveformView } from './waveform.js';
 
 const engine = new AudioEngine();
@@ -836,7 +836,7 @@ document.getElementById('btn-click-auto-toggle').addEventListener('click', () =>
   if (!isApproved() || !engine.tracks.length) return;
   const next = !engine.clickAutoEnabled;
   engine.setClickAutoEnabled(next);
-  if (next && !engine.tracks.some((t) => t.isClick)) {
+  if (next && !engine.tracks.some((t) => t.isClick) && !engine.ureiClick.enabled) {
     ui.showToast('Auto-Click AN – Hinweis: Bitte Click-Spur mit „CLK“ markieren');
   } else if (next && !engine.clickCues.length) {
     ui.showToast('Auto-Click AN – setze jetzt + ClickOff / + ClickOn');
@@ -878,6 +878,75 @@ document.getElementById('btn-delete-click-cue').addEventListener('click', () => 
   if (engine.removeClickCue(engine.selectedClickCueId)) {
     ui.showToast('Click-Markierung gelöscht');
   }
+});
+
+// --- Synthetic UREI 964 Click Controls ---
+const ureiVolumeInput = document.getElementById('urei-volume');
+const ureiVolumePct = document.getElementById('urei-volume-pct');
+
+document.getElementById('btn-urei-toggle').addEventListener('click', () => {
+  if (!isApproved() || !engine.tracks.length) return;
+  const next = !engine.ureiClick.enabled;
+  engine.setUreiClickEnabled(next);
+  ui.showToast(
+    next
+      ? `UREI Click AN (${engine.bpm || 120} BPM)`
+      : 'UREI Click AUS'
+  );
+});
+
+const onUreiVolInput = () => {
+  if (!isApproved()) return;
+  const pct = Number(ureiVolumeInput.value);
+  engine.setUreiClickVolume(pct / 100);
+  syncRangeInput(ureiVolumeInput, `${pct} Prozent`);
+  ureiVolumePct.textContent = `${pct} %`;
+};
+
+ureiVolumeInput.addEventListener('input', onUreiVolInput);
+ureiVolumeInput.addEventListener('dblclick', () => {
+  ureiVolumeInput.value = '80';
+  onUreiVolInput();
+});
+
+document.getElementById('urei-meter').addEventListener('change', (e) => {
+  if (!isApproved()) return;
+  engine.setUreiClickConfig({ beatsPerBar: Number(e.target.value) });
+});
+
+document.getElementById('urei-subdivision').addEventListener('change', (e) => {
+  if (!isApproved()) return;
+  engine.setUreiClickConfig({ subdivision: Number(e.target.value) });
+});
+
+document.getElementById('btn-urei-offset-minus').addEventListener('click', () => {
+  if (!isApproved()) return;
+  engine.nudgeUreiOffset(-0.005);
+});
+
+document.getElementById('btn-urei-offset-plus').addEventListener('click', () => {
+  if (!isApproved()) return;
+  engine.nudgeUreiOffset(0.005);
+});
+
+document.getElementById('btn-urei-offset-reset').addEventListener('click', () => {
+  if (!isApproved()) return;
+  engine.setUreiClickConfig({ offsetSec: 0 });
+  ui.showToast('UREI Offset auf +0 ms zurückgesetzt');
+});
+
+document.getElementById('btn-urei-beat1-here').addEventListener('click', () => {
+  if (!isApproved() || !engine.tracks.length) return;
+  const sec = engine.setUreiBeat1Here();
+  if (sec !== null) {
+    ui.showToast(`Beat 1 gesetzt (${formatUreiOffset(sec)})`);
+  }
+});
+
+document.getElementById('btn-urei-offset-auto').addEventListener('click', () => {
+  if (!isApproved() || !engine.tracks.length) return;
+  const sec = engine.autoDetectUreiOffset();
+  ui.showToast(`Erster Beat erkannt: ${formatUreiOffset(sec)}`);
 });
 
 // --- BPM Controls & Tap Tempo ---

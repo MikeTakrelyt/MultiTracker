@@ -1,9 +1,18 @@
 import { detectBpmFromTracks, roundBpm } from './bpm-detector.js';
 import { computeSongId, loadMix, saveMix } from './storage.js';
+import {
+  DEFAULT_UREI_CONFIG,
+  computeUreiEventsInWindow,
+  createUreiBuffers,
+  detectFirstBeatOffset,
+  normalizeUreiConfig
+} from './urei-click.js';
 
 const CLICK_NAME_REGEX = /click|klick|metronom|cue|count/i;
 const RAMP_TC = 0.012;
 const CLICK_AUTO_FADE_SEC = 0.015;
+const UREI_LOOKAHEAD_SEC = 0.16;
+const UREI_TICK_MS = 25;
 const PEAK_HOLD_MS = 1200;
 
 /**
@@ -167,6 +176,19 @@ export class AudioEngine extends EventTarget {
     this.selectedClickCueId = null;
     this.clickAutoEnabled = false;
 
+    this.ureiClick = { ...DEFAULT_UREI_CONFIG };
+    /** @type {GainNode|null} */
+    this.ureiGainNode = null;
+    /** @type {GainNode|null} */
+    this.ureiAutoGainNode = null;
+    /** @type {StereoPannerNode|null} */
+    this.ureiPannerNode = null;
+    this._ureiBuffers = null;
+    this._ureiTimer = null;
+    this._ureiScheduledUntil = 0;
+    this._ureiLoopScheduledUntil = null;
+    this._ureiActiveSources = new Set();
+
     this.isPlaying = false;
     this.pauseOffset = 0;
     this.baseOffset = 0;
@@ -215,6 +237,18 @@ export class AudioEngine extends EventTarget {
       this.masterGain.connect(this.masterSplitter);
       this.masterSplitter.connect(this.masterAnalyserL, 0);
       this.masterSplitter.connect(this.masterAnalyserR, 1);
+
+      this.ureiGainNode = this.ctx.createGain();
+      this.ureiGainNode.gain.value = this.ureiClick.enabled ? this.ureiClick.volume : 0;
+      this.ureiAutoGainNode = this.ctx.createGain();
+      this.ureiAutoGainNode.gain.value = 1.0;
+      this.ureiPannerNode = this.ctx.createStereoPanner();
+      this.ureiPannerNode.pan.value = this.clickLBandR ? -1.0 : 0.0;
+
+      this.ureiGainNode.connect(this.ureiAutoGainNode);
+      this.ureiAutoGainNode.connect(this.ureiPannerNode);
+      this.ureiPannerNode.connect(this.masterGain);
+      this._ureiBuffers = createUreiBuffers(this.ctx);
     }
 
     if (this.ctx.state === 'suspended') {
@@ -366,6 +400,7 @@ export class AudioEngine extends EventTarget {
     this.clickCues = [];
     this.selectedClickCueId = null;
     this.clickAutoEnabled = false;
+    this.ureiClick = { ...DEFAULT_UREI_CONFIG };
     this.clickLBandR = false;
     this.masterVolume = 1.0;
 
@@ -467,6 +502,9 @@ export class AudioEngine extends EventTarget {
       if (typeof saved.clickAutoEnabled === 'boolean') {
         this.clickAutoEnabled = saved.clickAutoEnabled;
       }
+      if (saved.ureiClick && typeof saved.ureiClick === 'object') {
+        this.ureiClick = normalizeUreiConfig(saved.ureiClick, this.duration);
+      }
       if (typeof saved.bpm === 'number') {
         const cleanBpm = roundBpm(saved.bpm);
         if (cleanBpm) {
@@ -531,6 +569,7 @@ export class AudioEngine extends EventTarget {
         state: c.state,
         time: c.time
       })),
+      ureiClick: { ...this.ureiClick },
       bpm: this.bpm,
       bpmSource: this.bpmSource,
       activePresetKey: this.activePresetKey,
@@ -592,6 +631,7 @@ export class AudioEngine extends EventTarget {
       cancelAt: this.ctx.currentTime,
       rampInitial: false
     });
+    this._startUreiScheduler(startOffset);
     this.dispatchEvent(new CustomEvent('statechange'));
   }
 
@@ -613,6 +653,7 @@ export class AudioEngine extends EventTarget {
           this.pauseOffset = 0;
           this.baseOffset = 0;
           this._activeSources = [];
+          this._stopUreiScheduler();
           this.dispatchEvent(new CustomEvent('ended'));
           this.dispatchEvent(new CustomEvent('statechange'));
         }
@@ -658,6 +699,7 @@ export class AudioEngine extends EventTarget {
 
   _stopActiveSources() {
     this._playbackToken += 1;
+    this._stopUreiScheduler();
     const stopBatch = (batch) => {
       for (const item of batch) {
         item.source.onended = null;
@@ -699,6 +741,12 @@ export class AudioEngine extends EventTarget {
       this._activeSources = promoted.sources;
       this.baseOffset = this.loopA;
       this.startContextTime = promoted.when;
+      if (this._ureiLoopScheduledUntil !== null) {
+        this._ureiScheduledUntil = this._ureiLoopScheduledUntil;
+        this._ureiLoopScheduledUntil = null;
+      } else {
+        this._ureiScheduledUntil = this.loopA;
+      }
     }
 
     const elapsed = Math.max(0, this.ctx.currentTime - this.startContextTime);
@@ -729,6 +777,8 @@ export class AudioEngine extends EventTarget {
             cancelAt: nextWhen,
             rampInitial: false
           });
+          this._ureiLoopScheduledUntil = this.loopA;
+          this._tickUreiScheduler();
         }
       }
     }
@@ -748,6 +798,7 @@ export class AudioEngine extends EventTarget {
     this._cancelPendingLoop();
     if (this.isPlaying) {
       this._rescheduleClickAutomationLive();
+      this._rescheduleUreiLive();
     }
     this.dispatchEvent(new CustomEvent('statechange'));
   }
@@ -765,6 +816,7 @@ export class AudioEngine extends EventTarget {
     this._cancelPendingLoop();
     if (this.isPlaying) {
       this._rescheduleClickAutomationLive();
+      this._rescheduleUreiLive();
     }
     this.dispatchEvent(new CustomEvent('statechange'));
     return true;
@@ -784,8 +836,10 @@ export class AudioEngine extends EventTarget {
         return true;
       }
       this._rescheduleClickAutomationLive();
+      this._rescheduleUreiLive();
     } else if (this.isPlaying) {
       this._rescheduleClickAutomationLive();
+      this._rescheduleUreiLive();
     }
     this.dispatchEvent(new CustomEvent('statechange'));
     return true;
@@ -798,6 +852,7 @@ export class AudioEngine extends EventTarget {
     this._cancelPendingLoop();
     if (this.isPlaying) {
       this._rescheduleClickAutomationLive();
+      this._rescheduleUreiLive();
     }
     this.dispatchEvent(new CustomEvent('statechange'));
   }
@@ -833,6 +888,7 @@ export class AudioEngine extends EventTarget {
 
     if (this.isPlaying) {
       this._rescheduleClickAutomationLive();
+      this._rescheduleUreiLive();
     } else if (this.loopEnabled) {
       this.pauseOffset = start;
       this.baseOffset = start;
@@ -1104,6 +1160,64 @@ export class AudioEngine extends EventTarget {
       param.cancelScheduledValues(now);
       param.setValueAtTime(track.isClick ? clickVal : 1.0, now);
     }
+
+    if (this.ureiAutoGainNode) {
+      const param = this.ureiAutoGainNode.gain;
+      param.cancelScheduledValues(now);
+      param.setValueAtTime(clickVal, now);
+    }
+  }
+
+  _scheduleParamAutoGain(
+    param,
+    isClickTarget,
+    startWhen,
+    startOffset,
+    endSongTime,
+    now,
+    cancelTime,
+    effectiveStartWhen,
+    autoEffective,
+    fadeSec
+  ) {
+    param.cancelScheduledValues(cancelTime);
+
+    if (!isClickTarget || !autoEffective) {
+      if (effectiveStartWhen <= now + 0.002 && param.value !== 1.0) {
+        param.setValueAtTime(param.value, effectiveStartWhen);
+        param.linearRampToValueAtTime(1.0, effectiveStartWhen + CLICK_AUTO_FADE_SEC);
+      } else {
+        param.setValueAtTime(1.0, effectiveStartWhen);
+      }
+      return;
+    }
+
+    const initialVal = isClickActiveAt(this.clickCues, startOffset) ? 1.0 : 0.0;
+    if (effectiveStartWhen <= now + 0.002 && param.value !== initialVal) {
+      param.setValueAtTime(param.value, effectiveStartWhen);
+      param.linearRampToValueAtTime(initialVal, effectiveStartWhen + fadeSec);
+    } else {
+      param.setValueAtTime(initialVal, effectiveStartWhen);
+    }
+
+    let curVal = initialVal;
+    for (const cue of this.clickCues) {
+      if (cue.time <= startOffset + 1e-4) continue;
+      if (cue.time > endSongTime + 1e-4) break;
+      const nextVal = cue.state === 'on' ? 1.0 : 0.0;
+      if (nextVal === curVal) continue;
+
+      const cueWhen = startWhen + (cue.time - startOffset);
+      if (cueWhen <= now) {
+        param.setValueAtTime(nextVal, now);
+      } else {
+        const anchorWhen = Math.max(effectiveStartWhen, cueWhen);
+        const rampEnd = Math.min(anchorWhen + CLICK_AUTO_FADE_SEC, startWhen + (endSongTime - startOffset));
+        param.setValueAtTime(curVal, anchorWhen);
+        param.linearRampToValueAtTime(nextVal, Math.max(anchorWhen + 0.001, rampEnd));
+      }
+      curVal = nextVal;
+    }
   }
 
   _scheduleClickAutomationForSegment(
@@ -1121,45 +1235,33 @@ export class AudioEngine extends EventTarget {
 
     for (const track of this.tracks) {
       if (!track.autoGainNode) continue;
-      const param = track.autoGainNode.gain;
-      param.cancelScheduledValues(cancelTime);
+      this._scheduleParamAutoGain(
+        track.autoGainNode.gain,
+        track.isClick,
+        startWhen,
+        startOffset,
+        endSongTime,
+        now,
+        cancelTime,
+        effectiveStartWhen,
+        autoEffective,
+        fadeSec
+      );
+    }
 
-      if (!track.isClick || !autoEffective) {
-        if (rampInitial) {
-          param.setValueAtTime(param.value, effectiveStartWhen);
-          param.linearRampToValueAtTime(1.0, effectiveStartWhen + CLICK_AUTO_FADE_SEC);
-        } else {
-          param.setValueAtTime(1.0, effectiveStartWhen);
-        }
-        continue;
-      }
-
-      const initialVal = isClickActiveAt(this.clickCues, startOffset) ? 1.0 : 0.0;
-      if (rampInitial) {
-        param.setValueAtTime(param.value, effectiveStartWhen);
-        param.linearRampToValueAtTime(initialVal, effectiveStartWhen + fadeSec);
-      } else {
-        param.setValueAtTime(initialVal, effectiveStartWhen);
-      }
-
-      let curVal = initialVal;
-      for (const cue of this.clickCues) {
-        if (cue.time <= startOffset + 1e-4) continue;
-        if (cue.time > endSongTime + 1e-4) break;
-        const nextVal = cue.state === 'on' ? 1.0 : 0.0;
-        if (nextVal === curVal) continue;
-
-        const cueWhen = startWhen + (cue.time - startOffset);
-        if (cueWhen <= now) {
-          param.setValueAtTime(nextVal, now);
-        } else {
-          const anchorWhen = Math.max(effectiveStartWhen, cueWhen);
-          const rampEnd = Math.min(anchorWhen + CLICK_AUTO_FADE_SEC, startWhen + (endSongTime - startOffset));
-          param.setValueAtTime(curVal, anchorWhen);
-          param.linearRampToValueAtTime(nextVal, Math.max(anchorWhen + 0.001, rampEnd));
-        }
-        curVal = nextVal;
-      }
+    if (this.ureiAutoGainNode) {
+      this._scheduleParamAutoGain(
+        this.ureiAutoGainNode.gain,
+        true,
+        startWhen,
+        startOffset,
+        endSongTime,
+        now,
+        cancelTime,
+        effectiveStartWhen,
+        autoEffective,
+        fadeSec
+      );
     }
   }
 
@@ -1186,6 +1288,193 @@ export class AudioEngine extends EventTarget {
     }
   }
 
+  // --- Synthetic UREI 964 Click Generator & Lookahead Scheduler ---
+
+  setUreiClickEnabled(enabled) {
+    const next = Boolean(enabled);
+    this.ureiClick.enabled = next;
+    if (next && (!this.bpm || this.bpm < 20) && this.tracks.length) {
+      const detected = this.detectBpm({ persist: false, silent: true });
+      if (!detected?.bpm && !this.bpm) {
+        this.bpm = 120;
+        this.bpmSource = 'Manuell';
+      }
+    }
+    this._applyRoutingAndGains();
+    this._rescheduleUreiLive();
+    this._rescheduleClickAutomationLive();
+    this._persistMix();
+    this.dispatchEvent(new CustomEvent('statechange'));
+  }
+
+  setUreiClickVolume(value0to1) {
+    const val = Math.max(0, Math.min(1, Number(value0to1) || 0));
+    this.ureiClick.volume = Math.round(val * 1000) / 1000;
+    if (this.ureiGainNode && this.ctx) {
+      const target = this.ureiClick.enabled ? this.ureiClick.volume : 0;
+      this.ureiGainNode.gain.setTargetAtTime(target, this.ctx.currentTime, RAMP_TC);
+    }
+    this._persistMix();
+  }
+
+  setUreiClickConfig(partial = {}) {
+    this.ureiClick = normalizeUreiConfig(
+      { ...this.ureiClick, ...partial, enabled: this.ureiClick.enabled, volume: this.ureiClick.volume },
+      this.duration
+    );
+    this._rescheduleUreiLive();
+    this._persistMix();
+    this.dispatchEvent(new CustomEvent('statechange'));
+  }
+
+  nudgeUreiOffset(deltaSec) {
+    const next = (this.ureiClick.offsetSec || 0) + Number(deltaSec || 0);
+    this.setUreiClickConfig({ offsetSec: next });
+    return this.ureiClick.offsetSec;
+  }
+
+  setUreiBeat1Here() {
+    if (!this.tracks.length) return null;
+    const pos = Math.round(this.getCurrentTime() * 1000) / 1000;
+    this.setUreiClickConfig({ offsetSec: pos });
+    return this.ureiClick.offsetSec;
+  }
+
+  autoDetectUreiOffset() {
+    if (!this.tracks.length) return 0;
+    const detected = detectFirstBeatOffset(this.tracks);
+    this.setUreiClickConfig({ offsetSec: detected });
+    return detected;
+  }
+
+  _startUreiScheduler(startOffset) {
+    this._stopUreiScheduler();
+    if (!this.isPlaying || !this.ctx || !this.ureiClick.enabled || !this.bpm) return;
+    this._ureiScheduledUntil = startOffset;
+    this._ureiLoopScheduledUntil = null;
+    this._tickUreiScheduler();
+    this._ureiTimer = window.setInterval(() => this._tickUreiScheduler(), UREI_TICK_MS);
+  }
+
+  _stopUreiScheduler() {
+    if (this._ureiTimer !== null) {
+      window.clearInterval(this._ureiTimer);
+      this._ureiTimer = null;
+    }
+    this._ureiLoopScheduledUntil = null;
+    for (const src of this._ureiActiveSources) {
+      src.onended = null;
+      try {
+        src.stop();
+      } catch {
+        // Ignore already-stopped source errors.
+      }
+      try {
+        src.disconnect();
+      } catch {
+        // Ignore disconnect errors.
+      }
+    }
+    this._ureiActiveSources.clear();
+  }
+
+  _rescheduleUreiLive() {
+    if (!this.isPlaying) {
+      this._stopUreiScheduler();
+      return;
+    }
+    if (!this.ureiClick.enabled || !this.bpm) {
+      this._stopUreiScheduler();
+      return;
+    }
+    this._startUreiScheduler(this.getCurrentTime());
+  }
+
+  _scheduleUreiWindow(windowStart, windowEnd, refCtxTime, refSongOffset, segDuration) {
+    if (!(windowEnd > windowStart) || !this._ureiBuffers || !this.ureiGainNode) return;
+    const events = computeUreiEventsInWindow(windowStart, windowEnd, {
+      bpm: this.bpm,
+      offsetSec: this.ureiClick.offsetSec,
+      beatsPerBar: this.ureiClick.beatsPerBar,
+      subdivision: this.ureiClick.subdivision,
+      duration: segDuration
+    });
+    if (!events.length) return;
+
+    const now = this.ctx.currentTime;
+    for (const ev of events) {
+      const when = refCtxTime + (ev.time - refSongOffset);
+      if (when < now - 0.005) continue;
+      const buf = this._ureiBuffers[ev.type] || this._ureiBuffers.normal;
+      if (!buf) continue;
+
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(this.ureiGainNode);
+      this._ureiActiveSources.add(src);
+      src.onended = () => {
+        this._ureiActiveSources.delete(src);
+        try {
+          src.disconnect();
+        } catch {
+          // Ignore disconnect errors.
+        }
+      };
+      src.start(Math.max(now, when));
+    }
+  }
+
+  _tickUreiScheduler() {
+    if (!this.isPlaying || !this.ctx || !this.ureiClick.enabled || !this.bpm || !this._ureiBuffers) {
+      return;
+    }
+
+    const pos = this.getCurrentTime();
+    const lookaheadEnd = pos + UREI_LOOKAHEAD_SEC;
+
+    if (this.isLoopActive()) {
+      const segEnd = Math.min(lookaheadEnd, this.loopB);
+      if (segEnd > this._ureiScheduledUntil) {
+        this._scheduleUreiWindow(
+          this._ureiScheduledUntil,
+          segEnd,
+          this.startContextTime,
+          this.baseOffset,
+          this.loopB
+        );
+        this._ureiScheduledUntil = segEnd;
+      }
+
+      if (this._scheduledLoop && lookaheadEnd > this.loopB) {
+        const overflow = lookaheadEnd - this.loopB;
+        const loopStartFrom = this._ureiLoopScheduledUntil !== null ? this._ureiLoopScheduledUntil : this.loopA;
+        const loopWindowEnd = Math.min(this.loopB, this.loopA + overflow);
+        if (loopWindowEnd > loopStartFrom) {
+          this._scheduleUreiWindow(
+            loopStartFrom,
+            loopWindowEnd,
+            this._scheduledLoop.when,
+            this.loopA,
+            this.loopB
+          );
+          this._ureiLoopScheduledUntil = loopWindowEnd;
+        }
+      }
+    } else {
+      const segEnd = Math.min(lookaheadEnd, this.duration);
+      if (segEnd > this._ureiScheduledUntil) {
+        this._scheduleUreiWindow(
+          this._ureiScheduledUntil,
+          segEnd,
+          this.startContextTime,
+          this.baseOffset,
+          this.duration
+        );
+        this._ureiScheduledUntil = segEnd;
+      }
+    }
+  }
+
   // --- BPM Detection & Tempo Controls ---
 
   setBpm(value, source = 'Manuell', { persist = true } = {}) {
@@ -1193,6 +1482,7 @@ export class AudioEngine extends EventTarget {
     if (!clean) return null;
     this.bpm = clean;
     this.bpmSource = source;
+    this._rescheduleUreiLive();
     if (persist) this._persistMix();
     this.dispatchEvent(new CustomEvent('statechange'));
     return { bpm: this.bpm, source: this.bpmSource };
@@ -1204,6 +1494,7 @@ export class AudioEngine extends EventTarget {
     if (!scaled) return null;
     this.bpm = scaled;
     this.bpmSource = this.bpmSource || 'Manuell';
+    this._rescheduleUreiLive();
     this._persistMix();
     this.dispatchEvent(new CustomEvent('statechange'));
     return { bpm: this.bpm, source: this.bpmSource };
@@ -1215,6 +1506,7 @@ export class AudioEngine extends EventTarget {
     if (result.bpm) {
       this.bpm = result.bpm;
       this.bpmSource = result.source;
+      this._rescheduleUreiLive();
       if (persist) this._persistMix();
     }
     if (!silent) {
@@ -1235,6 +1527,7 @@ export class AudioEngine extends EventTarget {
         state: c.state,
         time: c.time
       })),
+      ureiClick: { ...this.ureiClick },
       bpm: this.bpm,
       bpmSource: this.bpmSource,
       markers: this.markers.map((m) => ({
@@ -1269,6 +1562,9 @@ export class AudioEngine extends EventTarget {
     if (typeof snapshot.clickAutoEnabled === 'boolean') {
       this.clickAutoEnabled = snapshot.clickAutoEnabled;
     }
+    if (snapshot.ureiClick && typeof snapshot.ureiClick === 'object') {
+      this.ureiClick = normalizeUreiConfig(snapshot.ureiClick, this.duration);
+    }
     if (applyBpm && typeof snapshot.bpm === 'number') {
       const clean = roundBpm(snapshot.bpm);
       if (clean) {
@@ -1284,6 +1580,7 @@ export class AudioEngine extends EventTarget {
     this.activePresetKey = presetKey;
     this._applyRoutingAndGains();
     this._rescheduleClickAutomationLive();
+    this._rescheduleUreiLive();
     if (persist) this._persistMix();
     this.dispatchEvent(new CustomEvent('statechange'));
     return true;
@@ -1401,6 +1698,18 @@ export class AudioEngine extends EventTarget {
       } else {
         track.gainNode.gain.setTargetAtTime(targetGain, now, RAMP_TC);
         track.pannerNode.pan.setTargetAtTime(targetPan, now, RAMP_TC);
+      }
+    }
+
+    if (this.ureiGainNode && this.ureiPannerNode) {
+      const ureiGainTarget = this.ureiClick.enabled ? this.ureiClick.volume : 0;
+      const ureiPanTarget = this.clickLBandR ? -1.0 : 0.0;
+      if (immediate) {
+        this.ureiGainNode.gain.setValueAtTime(ureiGainTarget, now);
+        this.ureiPannerNode.pan.setValueAtTime(ureiPanTarget, now);
+      } else {
+        this.ureiGainNode.gain.setTargetAtTime(ureiGainTarget, now, RAMP_TC);
+        this.ureiPannerNode.pan.setTargetAtTime(ureiPanTarget, now, RAMP_TC);
       }
     }
   }
@@ -1537,7 +1846,18 @@ export class AudioEngine extends EventTarget {
     this.clickCues = [];
     this.selectedClickCueId = null;
     this.clickAutoEnabled = false;
+    this.ureiClick = { ...DEFAULT_UREI_CONFIG };
     this.clearClipIndicators();
+
+    if (this.ureiGainNode && this.ctx) {
+      this.ureiGainNode.gain.setValueAtTime(0, this.ctx.currentTime);
+    }
+    if (this.ureiAutoGainNode && this.ctx) {
+      this.ureiAutoGainNode.gain.setValueAtTime(1.0, this.ctx.currentTime);
+    }
+    if (this.ureiPannerNode && this.ctx) {
+      this.ureiPannerNode.pan.setValueAtTime(0, this.ctx.currentTime);
+    }
 
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setValueAtTime(1.0, this.ctx.currentTime);
