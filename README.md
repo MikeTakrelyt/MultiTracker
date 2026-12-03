@@ -31,7 +31,7 @@ Die Web-App `MultiTracker Web` ist bereits im Firebase-Projekt `unserrezeptbuch-
 ### 3. Optional: Firebase Storage für direkten Stem-Upload nutzen
 Falls du Stems direkt über den Admin-Dialog in Firebase Storage (`/mt_songs/`) hochladen willst:
 1. Aktiviere **Firebase Storage** im Projekt `unserrezeptbuch-ce759` und ergänze den `/mt_songs/{songId}/{fileName}`-Block aus [`storage.rules`](./storage.rules).
-2. Setze CORS auf dem Storage-Bucket (z. B. mit `gsutil cors set cors.json gs://unserrezeptbuch-ce759.firebasestorage.app`), damit die Web Audio API (`getBlob` / `fetch`) die Audio-Dateien von `https://miketakrelyt.github.io` dekodieren darf.
+2. Setze CORS auf dem Storage-Bucket mit der fertigen [`cors.json`](./cors.json) (z. B. über Google Cloud Shell: `gsutil cors set cors.json gs://unserrezeptbuch-ce759.firebasestorage.app`), damit der Browser Stems von `https://miketakrelyt.github.io` hoch- und herunterladen darf.
 
 *(Ohne aktiviertes Firebase Storage funktioniert die Band-Songbibliothek bereits vollständig kostenlos im Spark-Tarif über den Modus „Externe Stem-URLs“ in Firestore, z. B. kombiniert mit Cloudflare R2.)*
 

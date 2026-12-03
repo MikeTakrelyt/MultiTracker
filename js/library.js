@@ -156,9 +156,11 @@ export class LibraryService {
           );
         });
       } catch (err) {
-        const msg = err?.code === 'storage/unauthorized'
-          ? 'Firebase Storage Upload verweigert. Prüfe die Storage Rules (/mt_songs) oder nutze „Externe URLs“.'
-          : 'Firebase Storage ist noch nicht aktiviert oder blockiert den Upload. Du kannst in Firebase Storage aktivieren oder „Externe URLs“ verwenden.';
+        const code = err?.code || '';
+        const msg =
+          code === 'storage/unauthorized'
+            ? 'Firebase Storage Upload verweigert. Bitte ergänze die Storage Rules für /mt_songs aus storage.rules in der Firebase Console (oder nutze „Externe Stem-URLs“).'
+            : 'Firebase Storage ist für unserrezeptbuch-ce759 noch nicht aktiviert oder blockiert den Request (CORS). Aktiviere Storage in der Firebase Console (inkl. cors.json + storage.rules) oder nutze „Externe Stem-URLs“.';
         throw new Error(msg);
       }
 

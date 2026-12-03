@@ -1,0 +1,17 @@
+[
+  {
+    "origin": [
+      "https://miketakrelyt.github.io",
+      "http://localhost:4173",
+      "http://127.0.0.1:4173"
+    ],
+    "method": ["GET", "HEAD", "PUT", "POST", "DELETE", "OPTIONS"],
+    "responseHeader": [
+      "Content-Type",
+      "Authorization",
+      "Content-Length",
+      "X-Goog-Resumable"
+    ],
+    "maxAgeSeconds": 86400
+  }
+]

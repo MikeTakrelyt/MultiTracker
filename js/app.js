@@ -441,8 +441,13 @@ const btnSongModeExternal = document.getElementById('btn-song-mode-external');
 const btnSongModeStorage = document.getElementById('btn-song-mode-storage');
 const adminDialogError = document.getElementById('admin-dialog-error');
 const btnSubmitAdminSong = document.getElementById('btn-submit-admin-song');
+const adminFilesPreview = document.getElementById('admin-files-preview');
+const adminUploadProgress = document.getElementById('admin-upload-progress');
+const adminUploadLabel = document.getElementById('admin-upload-label');
+const adminUploadPercent = document.getElementById('admin-upload-percent');
+const adminUploadBar = document.getElementById('admin-upload-bar');
 
-let adminSongMode = 'external';
+let adminSongMode = 'storage';
 
 function switchAdminTab(tab) {
   const isUsers = tab === 'users';
@@ -468,8 +473,38 @@ function setAdminSongMode(mode) {
 function openAdminDialog(defaultTab = 'users') {
   if (!isApproved() || !currentAuth.isAdmin) return;
   switchAdminTab(defaultTab);
+  adminUploadProgress.hidden = true;
   adminDialog.showModal();
 }
+
+function renderAdminFilesPreview() {
+  const files = Array.from(adminSongFiles.files || [])
+    .filter((f) => f && f.size > 0)
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+  adminFilesPreview.innerHTML = '';
+  if (!files.length) {
+    adminFilesPreview.hidden = true;
+    return;
+  }
+  const clickRegex = /click|klick|metronom|cue|count/i;
+  const anyClick = files.some((f) => clickRegex.test(f.name));
+  files.forEach((f, idx) => {
+    const item = document.createElement('div');
+    item.className = 'admin-file-item';
+    const nameEl = document.createElement('span');
+    nameEl.textContent = f.name;
+    const metaEl = document.createElement('span');
+    metaEl.className = 'admin-file-meta mono';
+    const mb = (f.size / (1024 * 1024)).toFixed(1);
+    const isClick = anyClick ? clickRegex.test(f.name) : idx === 0;
+    metaEl.textContent = isClick ? `${mb} MB · CLK` : `${mb} MB`;
+    item.append(nameEl, metaEl);
+    adminFilesPreview.appendChild(item);
+  });
+  adminFilesPreview.hidden = false;
+}
+
+adminSongFiles.addEventListener('change', renderAdminFilesPreview);
 
 tabAdminUsers.addEventListener('click', () => switchAdminTab('users'));
 tabAdminSongs.addEventListener('click', () => switchAdminTab('songs'));
@@ -592,6 +627,7 @@ adminSongForm.addEventListener('submit', async (e) => {
   if (!isApproved() || !currentAuth.isAdmin) return;
   adminDialogError.hidden = true;
   btnSubmitAdminSong.disabled = true;
+  btnSubmitAdminSong.textContent = 'Wird gespeichert…';
 
   try {
     const title = adminSongTitle.value;
@@ -613,28 +649,41 @@ adminSongForm.addEventListener('submit', async (e) => {
       if (!files || !files.length) {
         throw new Error('Bitte mindestens eine Audio-Datei auswählen.');
       }
-      ui.showLoading('Lade Stems in Firebase Storage hoch…', 0, files.length);
+      btnSubmitAdminSong.textContent = 'Wird hochgeladen…';
+      adminUploadProgress.hidden = false;
+      adminUploadLabel.textContent = 'Starte Upload…';
+      adminUploadPercent.textContent = '0 %';
+      adminUploadBar.style.width = '0%';
+
       await libraryService.uploadStorageSong(
         {
           title,
           bpm,
           notes,
           files,
-          onProgress: ({ current, total, label }) => ui.showLoading(label, current, total)
+          onProgress: ({ current, total, label }) => {
+            const pct = total > 0 ? Math.min(100, Math.round((current / total) * 100)) : 0;
+            adminUploadLabel.textContent = label;
+            adminUploadPercent.textContent = `${pct} %`;
+            adminUploadBar.style.width = `${pct}%`;
+          }
         },
         adminUid
       );
     }
 
     adminSongForm.reset();
+    adminFilesPreview.innerHTML = '';
+    adminFilesPreview.hidden = true;
     adminDialog.close();
     ui.showToast('Band-Song zur geschützten Bibliothek hinzugefügt');
   } catch (err) {
     adminDialogError.textContent = err.message || 'Song konnte nicht gespeichert werden.';
     adminDialogError.hidden = false;
   } finally {
-    ui.hideLoading();
+    adminUploadProgress.hidden = true;
     btnSubmitAdminSong.disabled = false;
+    btnSubmitAdminSong.textContent = 'Song speichern';
   }
 });
 

@@ -544,62 +544,75 @@
           <div id="admin-users-list" class="admin-users-list"></div>
         </div>
 
-        <form id="admin-song-form" class="tab-panel" role="tabpanel" aria-labelledby="tab-admin-songs" hidden>
-          <div class="form-row-2">
-            <div>
-              <label for="admin-song-title" class="field-label">Song-Titel</label>
-              <input type="text" id="admin-song-title" class="text-input" placeholder="z. B. Setlist 01 – Intro" maxlength="120" required>
+        <div id="panel-admin-songs" class="tab-panel" role="tabpanel" aria-labelledby="tab-admin-songs" hidden>
+          <form id="admin-song-form">
+            <div class="form-row-2">
+              <div>
+                <label for="admin-song-title" class="field-label">Song-Titel</label>
+                <input type="text" id="admin-song-title" class="text-input" placeholder="z. B. Setlist 01 – Intro" maxlength="120" required>
+              </div>
+              <div>
+                <label for="admin-song-bpm" class="field-label">BPM (optional)</label>
+                <input type="number" id="admin-song-bpm" class="text-input" placeholder="120" min="20" max="350">
+              </div>
             </div>
-            <div>
-              <label for="admin-song-bpm" class="field-label">BPM (optional)</label>
-              <input type="number" id="admin-song-bpm" class="text-input" placeholder="120" min="20" max="350">
+
+            <label for="admin-song-notes" class="field-label">Notizen (optional)</label>
+            <input type="text" id="admin-song-notes" class="text-input" placeholder="z. B. Count-In 2 Takte, Tonart Am" maxlength="500">
+
+            <div class="source-switch" role="group" aria-label="Speicherort der Stems">
+              <button type="button" id="btn-song-mode-storage" class="tab-btn is-active">
+                Dateien hochladen (Firebase Storage)
+              </button>
+              <button type="button" id="btn-song-mode-external" class="tab-btn">
+                Externe Stem-URLs (Firestore)
+              </button>
             </div>
-          </div>
 
-          <label for="admin-song-notes" class="field-label">Notizen (optional)</label>
-          <input type="text" id="admin-song-notes" class="text-input" placeholder="z. B. Count-In 2 Takte, Tonart Am" maxlength="500">
+            <div id="admin-song-storage-box">
+              <label for="admin-song-files" class="field-label">Stems auswählen (MP3, WAV, OGG/Opus, FLAC, M4A)</label>
+              <input
+                type="file"
+                id="admin-song-files"
+                class="text-input"
+                multiple
+                accept="audio/*,.mp3,.wav,.ogg,.opus,.flac,.m4a"
+              >
+              <div id="admin-files-preview" class="admin-files-preview" hidden></div>
+              <p class="field-help">
+                Lädt alle Stems privat nach <code>/mt_songs/</code> in Firebase Storage hoch, damit jedes freigeschaltete Bandmitglied den Song jederzeit laden kann.
+              </p>
+            </div>
 
-          <div class="source-switch" role="group" aria-label="Speicherort der Stems">
-            <button type="button" id="btn-song-mode-external" class="tab-btn is-active">
-              Externe Stem-URLs (Firestore)
-            </button>
-            <button type="button" id="btn-song-mode-storage" class="tab-btn">
-              Dateien hochladen (Firebase Storage)
-            </button>
-          </div>
+            <div id="admin-song-external-box" hidden>
+              <label for="admin-song-urls" class="field-label">Stem-URLs (eine pro Zeile, optional <code>Spurname | URL</code>)</label>
+              <textarea
+                id="admin-song-urls"
+                class="textarea-input mono"
+                rows="5"
+                placeholder="01_Click | https://cdn.deine-band.de/song1/01_Click.ogg&#10;02_Drums | https://cdn.deine-band.de/song1/02_Drums.ogg"
+              ></textarea>
+              <p class="field-help">Funktioniert sofort kostenlos im Firebase-Spark-Tarif (mit CORS-Headern auf dem Audio-Host).</p>
+            </div>
 
-          <div id="admin-song-external-box">
-            <label for="admin-song-urls" class="field-label">Stem-URLs (eine pro Zeile, optional <code>Spurname | URL</code>)</label>
-            <textarea
-              id="admin-song-urls"
-              class="textarea-input mono"
-              rows="5"
-              placeholder="01_Click | https://cdn.deine-band.de/song1/01_Click.ogg&#10;02_Drums | https://cdn.deine-band.de/song1/02_Drums.ogg"
-            ></textarea>
-            <p class="field-help">Funktioniert sofort kostenlos im Firebase-Spark-Tarif (mit CORS-Headern auf dem Audio-Host).</p>
-          </div>
+            <div id="admin-upload-progress" class="admin-upload-progress" hidden aria-live="polite">
+              <div class="loading-row">
+                <span id="admin-upload-label">Upload läuft…</span>
+                <span id="admin-upload-percent" class="mono">0 %</span>
+              </div>
+              <div class="progress-track">
+                <div id="admin-upload-bar" class="progress-fill" style="width: 0%"></div>
+              </div>
+            </div>
 
-          <div id="admin-song-storage-box" hidden>
-            <label for="admin-song-files" class="field-label">Audio-Dateien auswählen</label>
-            <input
-              type="file"
-              id="admin-song-files"
-              class="text-input"
-              multiple
-              accept="audio/*,.mp3,.wav,.ogg,.opus,.flac,.m4a"
-            >
-            <p class="field-help">
-              Lädt die Stems direkt in den privaten Pfad <code>/mt_songs/</code> von Firebase Storage (setzt aktiviertes Firebase Storage voraus).
-            </p>
-          </div>
+            <p id="admin-dialog-error" class="dialog-error" role="alert" hidden></p>
 
-          <p id="admin-dialog-error" class="dialog-error" role="alert" hidden></p>
-
-          <div class="dialog-actions">
-            <button type="button" id="btn-cancel-admin-dialog" class="btn btn-ghost">Schließen</button>
-            <button type="submit" id="btn-submit-admin-song" class="btn btn-primary">Song speichern</button>
-          </div>
-        </form>
+            <div class="dialog-actions">
+              <button type="button" id="btn-cancel-admin-dialog" class="btn btn-ghost">Schließen</button>
+              <button type="submit" id="btn-submit-admin-song" class="btn btn-primary">Song speichern</button>
+            </div>
+          </form>
+        </div>
       </div>
     </div>
   </dialog>
