@@ -13,7 +13,7 @@ export const COLLECTIONS = {
 export const STORAGE_ROOT = 'mt_songs';
 
 export const R2_PUBLIC_BASE_URL = 'https://pub-8b4b77ed104e49d394115540eded45a9.r2.dev';
-export const R2_UPLOAD_WORKER_URL = '';
+export const R2_UPLOAD_WORKER_URL = 'https://multitracker-r2-uploader.devmultitracker.workers.dev';
 const R2_WORKER_STORAGE_KEY = 'multitracker:r2-worker-url';
 
 export function getR2UploadWorkerUrl() {
