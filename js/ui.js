@@ -50,6 +50,7 @@ export class UIController {
     this.privatePresets = [];
     this.trackRefs = new Map();
     this._rafId = null;
+    this._lastAutoClickVisual = null;
 
     this.els = {
       loadView: document.getElementById('load-view'),
@@ -94,6 +95,13 @@ export class UIController {
       btnMoveMarkerHere: document.getElementById('btn-move-marker-here'),
       btnDeleteMarker: document.getElementById('btn-delete-marker'),
       btnSaveBandMarkers: document.getElementById('btn-save-band-markers'),
+
+      btnClickAutoToggle: document.getElementById('btn-click-auto-toggle'),
+      clickAutoToggleLabel: document.getElementById('click-auto-toggle-label'),
+      clickAutoLiveStatus: document.getElementById('click-auto-live-status'),
+      btnMoveClickCueHere: document.getElementById('btn-move-click-cue-here'),
+      btnDeleteClickCue: document.getElementById('btn-delete-click-cue'),
+      clickCuesChips: document.getElementById('click-cues-chips'),
 
       mixerTracks: document.getElementById('mixer-tracks'),
       masterFader: document.getElementById('master-fader'),
@@ -398,6 +406,19 @@ export class UIController {
       : '↻ Teil loopen';
     this.els.btnSaveBandMarkers.hidden = !(this.isAdmin && Boolean(this.engine.bandSongId));
 
+    // Automatic Click-On / Click-Off cues
+    const clickAutoOn = Boolean(this.engine.clickAutoEnabled);
+    this.els.btnClickAutoToggle.setAttribute('aria-pressed', String(clickAutoOn));
+    this.els.clickAutoToggleLabel.textContent = clickAutoOn ? 'AN' : 'AUS';
+    this.els.btnMoveClickCueHere.disabled = !this.engine.selectedClickCueId;
+    this.els.btnDeleteClickCue.disabled = !this.engine.selectedClickCueId;
+    this.waveform.setClickAutomation(
+      this.engine.clickCues,
+      this.engine.getClickOffIntervals(),
+      clickAutoOn
+    );
+    this._renderClickCueChips();
+
     // BPM readout & controls
     const hasBpm = typeof this.engine.bpm === 'number' && this.engine.bpm > 0;
     this.els.bpmValue.textContent = hasBpm ? String(this.engine.bpm) : '--';
@@ -460,6 +481,7 @@ export class UIController {
     const pos = this.engine.getCurrentTime();
     this.els.timeCurrent.textContent = formatTime(pos);
     this.waveform.setProgress(pos);
+    this._syncLiveClickAutoIndicators(pos, true);
   }
 
   _startMeterLoop() {
@@ -473,6 +495,7 @@ export class UIController {
       const pos = this.engine.getCurrentTime();
       this.els.timeCurrent.textContent = formatTime(pos);
       this.waveform.setProgress(pos);
+      this._syncLiveClickAutoIndicators(pos);
 
       const meters = this.engine.getMeters();
       for (const m of meters.tracks) {
@@ -543,6 +566,15 @@ export class UIController {
     this.els.btnMoveMarkerHere.disabled = true;
     this.els.btnDeleteMarker.disabled = true;
     this.els.btnSaveBandMarkers.hidden = true;
+
+    this._lastAutoClickVisual = null;
+    this.els.clickCuesChips.innerHTML = '';
+    this.els.btnClickAutoToggle.setAttribute('aria-pressed', 'false');
+    this.els.clickAutoToggleLabel.textContent = 'AUS';
+    this.els.clickAutoLiveStatus.textContent = 'Keine Markierungen (Click läuft immer)';
+    this.els.clickAutoLiveStatus.classList.remove('is-on', 'is-off', 'is-bypass');
+    this.els.btnMoveClickCueHere.disabled = true;
+    this.els.btnDeleteClickCue.disabled = true;
   }
 
   _renderMarkerChips(selectedSection) {
@@ -588,6 +620,80 @@ export class UIController {
 
       container.appendChild(chip);
     });
+  }
+
+  _renderClickCueChips() {
+    const container = this.els.clickCuesChips;
+    container.innerHTML = '';
+
+    if (!this.engine.clickCues.length) {
+      const empty = document.createElement('span');
+      empty.className = 'markers-empty';
+      empty.textContent = 'Noch keine ClickOff/ClickOn-Markierungen gesetzt.';
+      container.appendChild(empty);
+      return;
+    }
+
+    for (const cue of this.engine.clickCues) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = `marker-chip click-cue-chip ${cue.state === 'on' ? 'is-on' : 'is-off'}`;
+      chip.setAttribute('role', 'listitem');
+      chip.classList.toggle('is-selected', cue.id === this.engine.selectedClickCueId);
+
+      const labelSpan = document.createElement('span');
+      labelSpan.textContent = cue.state === 'on' ? 'ClickOn' : 'ClickOff';
+
+      const timeSpan = document.createElement('span');
+      timeSpan.className = 'marker-chip-time mono';
+      timeSpan.textContent = formatTime(cue.time, false);
+
+      chip.append(labelSpan, timeSpan);
+      chip.addEventListener('click', () => {
+        this.engine.selectClickCue(cue.id, { seekToStart: true });
+      });
+
+      container.appendChild(chip);
+    }
+  }
+
+  _syncLiveClickAutoIndicators(pos, force = false) {
+    const cuesCount = this.engine.clickCues.length;
+    let mode;
+    if (!cuesCount) {
+      mode = 'empty';
+    } else if (!this.engine.clickAutoEnabled) {
+      mode = 'bypass';
+    } else {
+      mode = this.engine.isClickAutoActiveAt(pos) ? 'on' : 'off';
+    }
+
+    if (!force && this._lastAutoClickVisual === mode) return;
+    this._lastAutoClickVisual = mode;
+
+    const statusEl = this.els.clickAutoLiveStatus;
+    statusEl.classList.remove('is-on', 'is-off', 'is-bypass');
+    if (mode === 'empty') {
+      statusEl.textContent = 'Keine Markierungen (Click läuft immer)';
+    } else if (mode === 'bypass') {
+      statusEl.textContent = 'Umgehung aktiv: Click läuft durchgehend';
+      statusEl.classList.add('is-bypass');
+    } else if (mode === 'on') {
+      statusEl.textContent = 'Click AN (Automatik aktiv)';
+      statusEl.classList.add('is-on');
+    } else {
+      statusEl.textContent = 'Click stummgeschaltet (Automatik)';
+      statusEl.classList.add('is-off');
+    }
+
+    const autoMuted = mode === 'off';
+    for (const track of this.engine.tracks) {
+      const refs = this.trackRefs.get(track.id);
+      if (!refs) continue;
+      const isTrackAutoMuted = Boolean(track.isClick && autoMuted);
+      refs.strip.classList.toggle('is-auto-muted', isTrackAutoMuted);
+      refs.btnClk.textContent = isTrackAutoMuted ? 'CLK OFF' : 'CLK';
+    }
   }
 
   setPrivatePresets(list) {

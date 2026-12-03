@@ -19,6 +19,9 @@ export class WaveformView {
     this.loopEnabled = false;
     this.markers = [];
     this.selectedSection = null;
+    this.clickCues = [];
+    this.clickOffIntervals = [];
+    this.clickAutoEnabled = false;
     this.hoverRatio = null;
     this.isScrubbing = false;
 
@@ -166,6 +169,13 @@ export class WaveformView {
     this.render();
   }
 
+  setClickAutomation(clickCues, clickOffIntervals, enabled) {
+    this.clickCues = Array.isArray(clickCues) ? clickCues : [];
+    this.clickOffIntervals = Array.isArray(clickOffIntervals) ? clickOffIntervals : [];
+    this.clickAutoEnabled = Boolean(enabled);
+    this.render();
+  }
+
   clear() {
     this.peaks = new Float32Array(0);
     this.duration = 0;
@@ -175,6 +185,9 @@ export class WaveformView {
     this.loopEnabled = false;
     this.markers = [];
     this.selectedSection = null;
+    this.clickCues = [];
+    this.clickOffIntervals = [];
+    this.clickAutoEnabled = false;
     this.hoverRatio = null;
     this.render();
   }
@@ -206,6 +219,21 @@ export class WaveformView {
       const ex = (this.selectedSection.end / this.duration) * w;
       ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
       ctx.fillRect(sx, 0, Math.max(2, ex - sx), h);
+    }
+
+    // Click-OFF regions overlay along top edge
+    if (this.duration > 0 && this.clickCues.length > 0 && this.clickOffIntervals.length > 0) {
+      ctx.save();
+      ctx.globalAlpha = this.clickAutoEnabled ? 1.0 : 0.25;
+      for (const iv of this.clickOffIntervals) {
+        const ix = (iv.start / this.duration) * w;
+        const iw = Math.max(2, ((iv.end - iv.start) / this.duration) * w);
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.07)';
+        ctx.fillRect(ix, 0, iw, h);
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.34)';
+        ctx.fillRect(ix, 0, iw, 6);
+      }
+      ctx.restore();
     }
 
     // A/B Loop region overlay
@@ -296,6 +324,40 @@ export class WaveformView {
           lastLabelRight = pillX + pillW;
         }
       }
+    }
+
+    // Click-On / Click-Off cues (dotted vertical lines + compact tags along top edge)
+    if (this.duration > 0 && this.clickCues.length > 0) {
+      ctx.save();
+      ctx.globalAlpha = this.clickAutoEnabled ? 0.92 : 0.35;
+      ctx.font = '700 9px ui-monospace, SFMono-Regular, Menlo, monospace';
+      let lastTagRight = -Infinity;
+      for (const cue of this.clickCues) {
+        const cx = Math.max(0, Math.min(w - 1, (cue.time / this.duration) * w));
+        const color = cue.state === 'on' ? '#22c55e' : '#ef4444';
+        const tagText = cue.state === 'on' ? 'ON' : 'OFF';
+
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([2, 3]);
+        ctx.beginPath();
+        ctx.moveTo(cx, 0);
+        ctx.lineTo(cx, h);
+        ctx.stroke();
+        ctx.restore();
+
+        const tagW = ctx.measureText(tagText).width + 8;
+        const tagX = Math.min(w - tagW, cx);
+        if (tagX >= lastTagRight + 3) {
+          ctx.fillStyle = color;
+          ctx.fillRect(tagX, 0, tagW, 13);
+          ctx.fillStyle = '#090d12';
+          ctx.fillText(tagText, tagX + 4, 10);
+          lastTagRight = tagX + tagW;
+        }
+      }
+      ctx.restore();
     }
 
     // Hover cursor

@@ -29,6 +29,54 @@ import {
 
 const CLICK_NAME_REGEX = /click|klick|metronom|cue|count/i;
 
+function serializeCombinedMarkers(markers, clickCues = []) {
+  const structureList = (Array.isArray(markers) ? markers : []).map((m) => ({
+    id: String(m.id || ''),
+    label: String(m.label || 'Marker').trim().slice(0, 32),
+    time: Number(m.time) || 0,
+    color: String(m.color || '#38bdf8')
+  }));
+
+  const clickList = (Array.isArray(clickCues) ? clickCues : [])
+    .filter((c) => c && (c.state === 'on' || c.state === 'off') && Number.isFinite(Number(c.time)))
+    .map((c) => ({
+      id: String(c.id || ''),
+      label: c.state === 'on' ? 'ClickOn' : 'ClickOff',
+      time: Number(c.time) || 0,
+      color: c.state === 'on' ? '#22c55e' : '#ef4444',
+      kind: 'click',
+      clickState: c.state
+    }));
+
+  return [...structureList, ...clickList].slice(0, 64);
+}
+
+function splitLoadedMarkers(rawMarkers) {
+  const defaultMarkers = [];
+  const defaultClickCues = [];
+  if (!Array.isArray(rawMarkers)) {
+    return { defaultMarkers, defaultClickCues };
+  }
+  for (const m of rawMarkers) {
+    if (!m || typeof m !== 'object') continue;
+    if (m.kind === 'click' || m.clickState === 'on' || m.clickState === 'off') {
+      const state = m.clickState === 'on' || m.clickState === 'off'
+        ? m.clickState
+        : /^click\s*on$/i.test(String(m.label || '').trim())
+          ? 'on'
+          : 'off';
+      defaultClickCues.push({
+        id: m.id,
+        state,
+        time: m.time
+      });
+    } else {
+      defaultMarkers.push(m);
+    }
+  }
+  return { defaultMarkers, defaultClickCues };
+}
+
 /**
  * Manages protected Band Song Library (`mt_songs`), private stem storage (`mt_songs/`),
  * and admin member approvals (`mt_users`).
@@ -366,20 +414,15 @@ export class LibraryService {
   }
 
   /**
-   * Saves song structure markers onto a protected Firestore `mt_songs` document (Admin only).
+   * Saves song structure markers and Click-On/Off cues onto a protected Firestore `mt_songs` document (Admin only).
    * @param {string} songId
    * @param {Array<{id: string, label: string, time: number, color: string}>} markers
+   * @param {Array<{id: string, state: 'on'|'off', time: number}>} [clickCues]
    */
-  async saveSongMarkers(songId, markers) {
+  async saveSongMarkers(songId, markers, clickCues = []) {
     if (!songId) return;
-    const clean = (Array.isArray(markers) ? markers : []).slice(0, 64).map((m) => ({
-      id: String(m.id || ''),
-      label: String(m.label || 'Marker').trim().slice(0, 32),
-      time: Number(m.time) || 0,
-      color: String(m.color || '#38bdf8')
-    }));
     await updateDoc(doc(db, COLLECTIONS.SONGS, songId), {
-      markers: clean,
+      markers: serializeCombinedMarkers(markers, clickCues),
       updatedAt: serverTimestamp()
     });
   }
@@ -402,21 +445,16 @@ export class LibraryService {
   }
 
   /**
-   * Saves Band-wide mix presets (and optionally syncs default markers & BPM) on `mt_songs/{songId}`.
+   * Saves Band-wide mix presets (and optionally syncs default markers, click cues & BPM) on `mt_songs/{songId}`.
    */
-  async saveBandPresets(songId, bandPresets, { markers = null, bpm = null } = {}) {
+  async saveBandPresets(songId, bandPresets, { markers = null, clickCues = null, bpm = null } = {}) {
     if (!songId) return;
     const payload = {
       bandPresets: (Array.isArray(bandPresets) ? bandPresets : []).slice(0, 20),
       updatedAt: serverTimestamp()
     };
-    if (Array.isArray(markers)) {
-      payload.markers = markers.slice(0, 64).map((m) => ({
-        id: String(m.id || ''),
-        label: String(m.label || 'Marker').trim().slice(0, 32),
-        time: Number(m.time) || 0,
-        color: String(m.color || '#38bdf8')
-      }));
+    if (Array.isArray(markers) || Array.isArray(clickCues)) {
+      payload.markers = serializeCombinedMarkers(markers || [], clickCues || []);
     }
     if (typeof bpm === 'number' && Number.isFinite(bpm) && bpm >= 20 && bpm <= 350) {
       payload.bpm = bpm;
@@ -488,7 +526,7 @@ export class LibraryService {
       throw new Error('Dieser Song enthält keine Stems.');
     }
 
-    const defaultMarkers = Array.isArray(song.markers) ? song.markers : [];
+    const { defaultMarkers, defaultClickCues } = splitLoadedMarkers(song.markers);
     const defaultBpm = typeof song.bpm === 'number' ? song.bpm : null;
     const bandPresets = Array.isArray(song.bandPresets) ? song.bandPresets : [];
 
@@ -498,6 +536,7 @@ export class LibraryService {
         manifestUrl: null,
         bandSongId: song.id,
         defaultMarkers,
+        defaultClickCues,
         defaultBpm,
         bandPresets,
         onProgress
@@ -542,6 +581,7 @@ export class LibraryService {
       manifestUrl: null,
       bandSongId: song.id,
       defaultMarkers,
+      defaultClickCues,
       defaultBpm,
       bandPresets
     });

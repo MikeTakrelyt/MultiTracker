@@ -3,7 +3,95 @@ import { computeSongId, loadMix, saveMix } from './storage.js';
 
 const CLICK_NAME_REGEX = /click|klick|metronom|cue|count/i;
 const RAMP_TC = 0.012;
+const CLICK_AUTO_FADE_SEC = 0.015;
 const PEAK_HOLD_MS = 1200;
+
+/**
+ * Normalizes a list of ClickOn / ClickOff cues sorted by ascending time.
+ * Cues within 0.05 s of an existing cue replace the earlier entry.
+ * @param {Array<{id?: string, state?: string, time?: number}>} list
+ * @param {number} [maxDuration]
+ * @returns {Array<{id: string, state: 'on'|'off', time: number}>}
+ */
+export function normalizeClickCues(list, maxDuration = Number.MAX_SAFE_INTEGER) {
+  if (!Array.isArray(list)) return [];
+  const cap = Number.isFinite(maxDuration) && maxDuration > 0 ? maxDuration : Number.MAX_SAFE_INTEGER;
+  const cleaned = list
+    .filter((c) => c && (c.state === 'on' || c.state === 'off') && Number.isFinite(Number(c.time)))
+    .map((c, idx) => ({
+      order: idx,
+      id:
+        typeof c.id === 'string' && c.id
+          ? c.id
+          : `cc-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+      state: c.state === 'on' ? 'on' : 'off',
+      time: Math.max(0, Math.min(cap, Math.round(Number(c.time) * 100) / 100))
+    }))
+    .sort((a, b) => (a.time !== b.time ? a.time - b.time : a.order - b.order));
+
+  const deduped = [];
+  for (const cue of cleaned) {
+    const prev = deduped[deduped.length - 1];
+    if (prev && Math.abs(cue.time - prev.time) < 0.05) {
+      deduped[deduped.length - 1] = { id: cue.id, state: cue.state, time: cue.time };
+    } else {
+      deduped.push({ id: cue.id, state: cue.state, time: cue.time });
+    }
+  }
+  return deduped;
+}
+
+/**
+ * Computes whether the click should be active at `time` given ascending click cues.
+ * When `time` precedes the first cue, starts ON if first cue is `off`, else starts OFF.
+ * @param {Array<{state: 'on'|'off', time: number}>} clickCues
+ * @param {number} time
+ * @returns {boolean}
+ */
+export function isClickActiveAt(clickCues, time) {
+  if (!Array.isArray(clickCues) || !clickCues.length) return true;
+  const t = Number.isFinite(time) ? time : 0;
+  let lastCue = null;
+  for (const cue of clickCues) {
+    if (cue.time <= t + 1e-4) {
+      lastCue = cue;
+    } else {
+      break;
+    }
+  }
+  if (lastCue) {
+    return lastCue.state === 'on';
+  }
+  return clickCues[0].state === 'off';
+}
+
+/**
+ * Computes all `[start, end]` intervals within `[0, duration]` where click automation mutes the click.
+ * @param {Array<{state: 'on'|'off', time: number}>} clickCues
+ * @param {number} duration
+ * @returns {Array<{start: number, end: number}>}
+ */
+export function computeClickOffIntervals(clickCues, duration) {
+  if (!Array.isArray(clickCues) || !clickCues.length || !(duration > 0)) return [];
+  const intervals = [];
+  let cursor = 0;
+  let active = isClickActiveAt(clickCues, 0);
+
+  for (const cue of clickCues) {
+    const t = Math.max(0, Math.min(duration, cue.time));
+    const nextActive = cue.state === 'on';
+    if (t > cursor && !active) {
+      intervals.push({ start: cursor, end: t });
+    }
+    cursor = Math.max(cursor, t);
+    active = nextActive;
+  }
+
+  if (duration > cursor && !active) {
+    intervals.push({ start: cursor, end: duration });
+  }
+  return intervals;
+}
 
 export const MARKER_PRESETS = [
   { label: 'Intro', color: '#38bdf8' },
@@ -74,6 +162,10 @@ export class AudioEngine extends EventTarget {
     this.markers = [];
     this.selectedMarkerId = null;
     this.selectedRangeEndId = null;
+
+    this.clickCues = [];
+    this.selectedClickCueId = null;
+    this.clickAutoEnabled = false;
 
     this.isPlaying = false;
     this.pauseOffset = 0;
@@ -234,6 +326,7 @@ export class AudioEngine extends EventTarget {
       manifestUrl: options.manifestUrl || null,
       bandSongId: options.bandSongId || null,
       defaultMarkers: options.defaultMarkers || null,
+      defaultClickCues: options.defaultClickCues || null,
       defaultBpm: typeof options.defaultBpm === 'number' ? options.defaultBpm : null,
       bandPresets: Array.isArray(options.bandPresets) ? options.bandPresets : []
     });
@@ -270,6 +363,9 @@ export class AudioEngine extends EventTarget {
     this.markers = [];
     this.selectedMarkerId = null;
     this.selectedRangeEndId = null;
+    this.clickCues = [];
+    this.selectedClickCueId = null;
+    this.clickAutoEnabled = false;
     this.clickLBandR = false;
     this.masterVolume = 1.0;
 
@@ -285,11 +381,14 @@ export class AudioEngine extends EventTarget {
 
     this.tracks = decodedTracks.map((item, idx) => {
       const gainNode = this.ctx.createGain();
+      const autoGainNode = this.ctx.createGain();
+      autoGainNode.gain.setValueAtTime(1.0, this.ctx.currentTime);
       const analyserNode = this.ctx.createAnalyser();
       analyserNode.fftSize = 1024;
       const pannerNode = this.ctx.createStereoPanner();
 
-      gainNode.connect(analyserNode);
+      gainNode.connect(autoGainNode);
+      autoGainNode.connect(analyserNode);
       analyserNode.connect(pannerNode);
       pannerNode.connect(this.masterGain);
 
@@ -311,6 +410,7 @@ export class AudioEngine extends EventTarget {
         solo: false,
         isClick,
         gainNode,
+        autoGainNode,
         analyserNode,
         pannerNode,
         meter: { peak: 0, hold: 0, holdUntil: 0, clipped: false }
@@ -321,14 +421,22 @@ export class AudioEngine extends EventTarget {
 
     // 1. Apply Band default preset if configured on the Firestore song
     const defaultBandPreset = this.bandPresets.find((p) => p && p.isDefault && p.snapshot);
+    const presetSetClickAuto =
+      defaultBandPreset?.snapshot && typeof defaultBandPreset.snapshot.clickAutoEnabled === 'boolean';
     if (defaultBandPreset) {
       this._applySnapshotData(defaultBandPreset.snapshot, { applyMarkers: true, applyBpm: true });
       this.activePresetKey = `band:${defaultBandPreset.id}`;
     }
 
-    // 2. Apply song-level default markers & BPM if not already set by band default preset
+    // 2. Apply song-level default markers, click cues & BPM if not already set by band default preset
     if (!this.markers.length && Array.isArray(meta.defaultMarkers)) {
       this.markers = this._normalizeMarkers(meta.defaultMarkers);
+    }
+    if (!this.clickCues.length && Array.isArray(meta.defaultClickCues) && meta.defaultClickCues.length) {
+      this.clickCues = normalizeClickCues(meta.defaultClickCues, this.duration);
+      if (!presetSetClickAuto) {
+        this.clickAutoEnabled = true;
+      }
     }
     if (this.bpm === null && typeof meta.defaultBpm === 'number') {
       this.bpm = roundBpm(meta.defaultBpm);
@@ -343,6 +451,12 @@ export class AudioEngine extends EventTarget {
       restoredMix = this._applySavedMix(saved);
       if (Array.isArray(saved.markers)) {
         this.markers = this._normalizeMarkers(saved.markers);
+      }
+      if (Array.isArray(saved.clickCues)) {
+        this.clickCues = normalizeClickCues(saved.clickCues, this.duration);
+      }
+      if (typeof saved.clickAutoEnabled === 'boolean') {
+        this.clickAutoEnabled = saved.clickAutoEnabled;
       }
       if (typeof saved.bpm === 'number') {
         const cleanBpm = roundBpm(saved.bpm);
@@ -362,6 +476,7 @@ export class AudioEngine extends EventTarget {
     }
 
     this._applyRoutingAndGains(true);
+    this._syncPausedClickAutoGain();
     this.dispatchEvent(new CustomEvent('tracksloaded', { detail: { restoredMix } }));
     this.dispatchEvent(new CustomEvent('statechange'));
     return { restoredMix };
@@ -401,6 +516,12 @@ export class AudioEngine extends EventTarget {
     saveMix(this.songId, {
       masterVolume: this.masterVolume,
       clickLBandR: this.clickLBandR,
+      clickAutoEnabled: Boolean(this.clickAutoEnabled),
+      clickCues: this.clickCues.map((c) => ({
+        id: c.id,
+        state: c.state,
+        time: c.time
+      })),
       bpm: this.bpm,
       bpmSource: this.bpmSource,
       activePresetKey: this.activePresetKey,
@@ -457,6 +578,11 @@ export class AudioEngine extends EventTarget {
     this.isPlaying = true;
 
     this._activeSources = this._spawnSourceBatch(startWhen, startOffset, token);
+    const segmentEnd = this.isLoopActive() ? this.loopB : this.duration;
+    this._scheduleClickAutomationForSegment(startWhen, startOffset, segmentEnd, {
+      cancelAt: this.ctx.currentTime,
+      rampInitial: false
+    });
     this.dispatchEvent(new CustomEvent('statechange'));
   }
 
@@ -495,6 +621,7 @@ export class AudioEngine extends EventTarget {
     this.baseOffset = this.pauseOffset;
     this.isPlaying = false;
     this._stopActiveSources();
+    this._syncPausedClickAutoGain();
     this.dispatchEvent(new CustomEvent('statechange'));
   }
 
@@ -503,6 +630,7 @@ export class AudioEngine extends EventTarget {
     this.pauseOffset = 0;
     this.baseOffset = 0;
     this._stopActiveSources();
+    this._syncPausedClickAutoGain();
     this.dispatchEvent(new CustomEvent('statechange'));
   }
 
@@ -514,6 +642,7 @@ export class AudioEngine extends EventTarget {
     } else {
       this.pauseOffset = clamped;
       this.baseOffset = clamped;
+      this._syncPausedClickAutoGain();
       this.dispatchEvent(new CustomEvent('statechange'));
     }
   }
@@ -587,6 +716,10 @@ export class AudioEngine extends EventTarget {
           }
           const nextSources = this._spawnSourceBatch(nextWhen, this.loopA, token);
           this._scheduledLoop = { when: nextWhen, sources: nextSources, token };
+          this._scheduleClickAutomationForSegment(nextWhen, this.loopA, this.loopB, {
+            cancelAt: nextWhen,
+            rampInitial: false
+          });
         }
       }
     }
@@ -604,6 +737,9 @@ export class AudioEngine extends EventTarget {
       this.loopEnabled = false;
     }
     this._cancelPendingLoop();
+    if (this.isPlaying) {
+      this._rescheduleClickAutomationLive();
+    }
     this.dispatchEvent(new CustomEvent('statechange'));
   }
 
@@ -618,6 +754,9 @@ export class AudioEngine extends EventTarget {
     this.loopB = val;
     this.loopEnabled = true;
     this._cancelPendingLoop();
+    if (this.isPlaying) {
+      this._rescheduleClickAutomationLive();
+    }
     this.dispatchEvent(new CustomEvent('statechange'));
     return true;
   }
@@ -635,6 +774,9 @@ export class AudioEngine extends EventTarget {
         this.play(this.loopA);
         return true;
       }
+      this._rescheduleClickAutomationLive();
+    } else if (this.isPlaying) {
+      this._rescheduleClickAutomationLive();
     }
     this.dispatchEvent(new CustomEvent('statechange'));
     return true;
@@ -645,6 +787,9 @@ export class AudioEngine extends EventTarget {
     this.loopB = null;
     this.loopEnabled = false;
     this._cancelPendingLoop();
+    if (this.isPlaying) {
+      this._rescheduleClickAutomationLive();
+    }
     this.dispatchEvent(new CustomEvent('statechange'));
   }
 
@@ -677,7 +822,9 @@ export class AudioEngine extends EventTarget {
       return true;
     }
 
-    if (!this.isPlaying && this.loopEnabled) {
+    if (this.isPlaying) {
+      this._rescheduleClickAutomationLive();
+    } else if (this.loopEnabled) {
       this.pauseOffset = start;
       this.baseOffset = start;
     }
@@ -854,6 +1001,182 @@ export class AudioEngine extends EventTarget {
     }
   }
 
+  // --- Automatic Click-On / Click-Off Timeline Automation ---
+
+  isClickAutoEffective() {
+    return Boolean(this.clickAutoEnabled && this.clickCues.length > 0);
+  }
+
+  isClickAutoActiveAt(time = this.getCurrentTime()) {
+    return this.isClickAutoEffective() ? isClickActiveAt(this.clickCues, time) : true;
+  }
+
+  getClickOffIntervals() {
+    return computeClickOffIntervals(this.clickCues, this.duration);
+  }
+
+  setClickAutoEnabled(enabled) {
+    this.clickAutoEnabled = Boolean(enabled);
+    this._rescheduleClickAutomationLive();
+    this._persistMix();
+    this.dispatchEvent(new CustomEvent('statechange'));
+  }
+
+  addClickCue(state, time = this.getCurrentTime()) {
+    if (!this.tracks.length) return null;
+    if (state !== 'on' && state !== 'off') return null;
+    const hadNoCues = this.clickCues.length === 0;
+    const clamped = Math.max(0, Math.min(this.duration, Math.round(time * 100) / 100));
+    const cue = {
+      id: `cc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      state,
+      time: clamped
+    };
+    const withoutNear = this.clickCues.filter((c) => Math.abs(c.time - clamped) >= 0.05);
+    this.clickCues = normalizeClickCues([...withoutNear, cue], this.duration);
+    this.selectedClickCueId = cue.id;
+    if (hadNoCues) {
+      this.clickAutoEnabled = true;
+    }
+    this._rescheduleClickAutomationLive();
+    this._persistMix();
+    this.dispatchEvent(new CustomEvent('statechange'));
+    return cue;
+  }
+
+  moveClickCue(id, newTime = this.getCurrentTime()) {
+    const existing = this.clickCues.find((c) => c.id === id);
+    if (!existing) return null;
+    const clamped = Math.max(0, Math.min(this.duration, Math.round(newTime * 100) / 100));
+    const updated = { ...existing, time: clamped };
+    const withoutNear = this.clickCues.filter((c) => c.id !== id && Math.abs(c.time - clamped) >= 0.05);
+    this.clickCues = normalizeClickCues([...withoutNear, updated], this.duration);
+    this.selectedClickCueId = updated.id;
+    this._rescheduleClickAutomationLive();
+    this._persistMix();
+    this.dispatchEvent(new CustomEvent('statechange'));
+    return updated;
+  }
+
+  removeClickCue(id) {
+    const prevLen = this.clickCues.length;
+    this.clickCues = this.clickCues.filter((c) => c.id !== id);
+    if (this.clickCues.length === prevLen) return false;
+    if (this.selectedClickCueId === id) {
+      this.selectedClickCueId = null;
+    }
+    this._rescheduleClickAutomationLive();
+    this._persistMix();
+    this.dispatchEvent(new CustomEvent('statechange'));
+    return true;
+  }
+
+  selectClickCue(id, { seekToStart = true } = {}) {
+    const cue = this.clickCues.find((c) => c.id === id);
+    if (!cue) return null;
+    this.selectedClickCueId = cue.id;
+    if (seekToStart) {
+      this.seek(cue.time);
+    } else {
+      this.dispatchEvent(new CustomEvent('statechange'));
+    }
+    return cue;
+  }
+
+  _syncPausedClickAutoGain() {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const autoActive = this.isClickAutoEffective();
+    const clickVal = !autoActive || isClickActiveAt(this.clickCues, this.pauseOffset) ? 1.0 : 0.0;
+
+    for (const track of this.tracks) {
+      if (!track.autoGainNode) continue;
+      const param = track.autoGainNode.gain;
+      param.cancelScheduledValues(now);
+      param.setValueAtTime(track.isClick ? clickVal : 1.0, now);
+    }
+  }
+
+  _scheduleClickAutomationForSegment(
+    startWhen,
+    startOffset,
+    endSongTime,
+    { cancelAt = null, rampInitial = false } = {}
+  ) {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const cancelTime = cancelAt !== null ? cancelAt : now;
+    const effectiveStartWhen = Math.max(now, startWhen);
+    const autoEffective = this.isClickAutoEffective();
+    const fadeSec = Math.min(CLICK_AUTO_FADE_SEC, Math.max(0.002, endSongTime - startOffset));
+
+    for (const track of this.tracks) {
+      if (!track.autoGainNode) continue;
+      const param = track.autoGainNode.gain;
+      param.cancelScheduledValues(cancelTime);
+
+      if (!track.isClick || !autoEffective) {
+        if (rampInitial) {
+          param.setValueAtTime(param.value, effectiveStartWhen);
+          param.linearRampToValueAtTime(1.0, effectiveStartWhen + CLICK_AUTO_FADE_SEC);
+        } else {
+          param.setValueAtTime(1.0, effectiveStartWhen);
+        }
+        continue;
+      }
+
+      const initialVal = isClickActiveAt(this.clickCues, startOffset) ? 1.0 : 0.0;
+      if (rampInitial) {
+        param.setValueAtTime(param.value, effectiveStartWhen);
+        param.linearRampToValueAtTime(initialVal, effectiveStartWhen + fadeSec);
+      } else {
+        param.setValueAtTime(initialVal, effectiveStartWhen);
+      }
+
+      let curVal = initialVal;
+      for (const cue of this.clickCues) {
+        if (cue.time <= startOffset + 1e-4) continue;
+        if (cue.time > endSongTime + 1e-4) break;
+        const nextVal = cue.state === 'on' ? 1.0 : 0.0;
+        if (nextVal === curVal) continue;
+
+        const cueWhen = startWhen + (cue.time - startOffset);
+        if (cueWhen <= now) {
+          param.setValueAtTime(nextVal, now);
+        } else {
+          const anchorWhen = Math.max(effectiveStartWhen, cueWhen);
+          const rampEnd = Math.min(anchorWhen + CLICK_AUTO_FADE_SEC, startWhen + (endSongTime - startOffset));
+          param.setValueAtTime(curVal, anchorWhen);
+          param.linearRampToValueAtTime(nextVal, Math.max(anchorWhen + 0.001, rampEnd));
+        }
+        curVal = nextVal;
+      }
+    }
+  }
+
+  _rescheduleClickAutomationLive() {
+    if (!this.ctx || !this.tracks.length) return;
+    if (!this.isPlaying) {
+      this._syncPausedClickAutoGain();
+      return;
+    }
+
+    const pos = this.getCurrentTime();
+    const now = this.ctx.currentTime;
+    const segmentEnd = this.isLoopActive() ? this.loopB : this.duration;
+    this._scheduleClickAutomationForSegment(now, pos, segmentEnd, {
+      cancelAt: now,
+      rampInitial: true
+    });
+
+    if (this._scheduledLoop && this.isLoopActive()) {
+      this._scheduleClickAutomationForSegment(this._scheduledLoop.when, this.loopA, this.loopB, {
+        cancelAt: this._scheduledLoop.when,
+        rampInitial: true
+      });
+    }
+  }
+
   // --- BPM Detection & Tempo Controls ---
 
   setBpm(value, source = 'Manuell', { persist = true } = {}) {
@@ -897,6 +1220,12 @@ export class AudioEngine extends EventTarget {
     return {
       masterVolume: Math.round(this.masterVolume * 1000) / 1000,
       clickLBandR: Boolean(this.clickLBandR),
+      clickAutoEnabled: Boolean(this.clickAutoEnabled),
+      clickCues: this.clickCues.map((c) => ({
+        id: c.id,
+        state: c.state,
+        time: c.time
+      })),
       bpm: this.bpm,
       bpmSource: this.bpmSource,
       markers: this.markers.map((m) => ({
@@ -924,6 +1253,13 @@ export class AudioEngine extends EventTarget {
       this.selectedMarkerId = null;
       this.selectedRangeEndId = null;
     }
+    if (applyMarkers && Array.isArray(snapshot.clickCues)) {
+      this.clickCues = normalizeClickCues(snapshot.clickCues, this.duration);
+      this.selectedClickCueId = null;
+    }
+    if (typeof snapshot.clickAutoEnabled === 'boolean') {
+      this.clickAutoEnabled = snapshot.clickAutoEnabled;
+    }
     if (applyBpm && typeof snapshot.bpm === 'number') {
       const clean = roundBpm(snapshot.bpm);
       if (clean) {
@@ -938,6 +1274,7 @@ export class AudioEngine extends EventTarget {
     if (!this._applySnapshotData(snapshot, { applyMarkers, applyBpm })) return false;
     this.activePresetKey = presetKey;
     this._applyRoutingAndGains();
+    this._rescheduleClickAutomationLive();
     if (persist) this._persistMix();
     this.dispatchEvent(new CustomEvent('statechange'));
     return true;
@@ -991,6 +1328,7 @@ export class AudioEngine extends EventTarget {
     if (!track) return;
     track.isClick = !track.isClick;
     this._applyRoutingAndGains();
+    this._rescheduleClickAutomationLive();
     this._persistMix();
     this.dispatchEvent(new CustomEvent('statechange'));
   }
@@ -1124,12 +1462,14 @@ export class AudioEngine extends EventTarget {
     for (const track of this.tracks) {
       try {
         track.gainNode.disconnect();
+        track.autoGainNode?.disconnect();
         track.analyserNode.disconnect();
         track.pannerNode.disconnect();
       } catch {
         // Ignore disconnect errors during cleanup.
       }
       track.gainNode = null;
+      track.autoGainNode = null;
       track.analyserNode = null;
       track.pannerNode = null;
       track.buffer = null;
@@ -1165,6 +1505,9 @@ export class AudioEngine extends EventTarget {
     this.markers = [];
     this.selectedMarkerId = null;
     this.selectedRangeEndId = null;
+    this.clickCues = [];
+    this.selectedClickCueId = null;
+    this.clickAutoEnabled = false;
     this.clearClipIndicators();
 
     if (this.masterGain && this.ctx) {

@@ -393,6 +393,44 @@
               <div id="markers-chips" class="markers-chips" role="list" aria-label="Gesetzte Song-Marker"></div>
               <span class="markers-hint">Klick = Springen &amp; markieren • Shift+Klick = Bereich (z. B. Verse → Chorus)</span>
             </div>
+
+            <div class="click-auto-section" aria-label="Automatische Click-Steuerung (ClickOn / ClickOff)">
+              <div class="click-auto-toolbar">
+                <div class="click-auto-switch-group">
+                  <button
+                    type="button"
+                    id="btn-click-auto-toggle"
+                    class="btn btn-sm btn-click-auto"
+                    aria-pressed="false"
+                    title="Auto-Click ein-/ausschalten (AUS = Click läuft trotz Markierungen durchgehend)"
+                  >
+                    <span class="mode-dot" aria-hidden="true"></span>
+                    <span>Auto-Click: <strong id="click-auto-toggle-label">AUS</strong></span>
+                  </button>
+                  <span id="click-auto-live-status" class="click-auto-status">Keine Markierungen (Click läuft immer)</span>
+                </div>
+
+                <div class="click-auto-add-group">
+                  <button type="button" id="btn-add-click-off" class="btn btn-sm btn-click-off" title="Ab aktueller Position Click automatisch stummschalten">
+                    + ClickOff
+                  </button>
+                  <button type="button" id="btn-add-click-on" class="btn btn-sm btn-click-on" title="Ab aktueller Position Click wieder einschalten">
+                    + ClickOn
+                  </button>
+                  <button type="button" id="btn-move-click-cue-here" class="btn btn-sm btn-ghost" disabled title="Ausgewählte Click-Markierung an aktuelle Position verschieben">
+                    Hierhin
+                  </button>
+                  <button type="button" id="btn-delete-click-cue" class="btn btn-sm btn-ghost" disabled title="Ausgewählte Click-Markierung löschen">
+                    Löschen
+                  </button>
+                </div>
+              </div>
+
+              <div class="markers-chips-row">
+                <div id="click-cues-chips" class="markers-chips" role="list" aria-label="Click-Automation Markierungen"></div>
+                <span class="markers-hint">Steuert automatisch alle CLK-Spuren • Switch AUS = Click läuft durchgehend</span>
+              </div>
+            </div>
           </div>
 
           <div id="presets-bar" class="presets-bar" aria-label="Mix-Versionen und Presets">

@@ -912,10 +912,59 @@ document.getElementById('btn-delete-marker').addEventListener('click', () => {
 document.getElementById('btn-save-band-markers').addEventListener('click', async () => {
   if (!isApproved() || !currentAuth.isAdmin || !engine.bandSongId) return;
   try {
-    await libraryService.saveSongMarkers(engine.bandSongId, engine.markers);
-    ui.showToast('Marker für die ganze Band gespeichert');
+    await libraryService.saveSongMarkers(engine.bandSongId, engine.markers, engine.clickCues);
+    ui.showToast('Marker & Click-Automation für die ganze Band gespeichert');
   } catch (err) {
     ui.showError(err.message || 'Marker konnten nicht in Firestore gespeichert werden.');
+  }
+});
+
+// --- Automatic Click-On / Click-Off Controls ---
+document.getElementById('btn-click-auto-toggle').addEventListener('click', () => {
+  if (!isApproved() || !engine.tracks.length) return;
+  const next = !engine.clickAutoEnabled;
+  engine.setClickAutoEnabled(next);
+  if (next && !engine.tracks.some((t) => t.isClick)) {
+    ui.showToast('Auto-Click AN – Hinweis: Bitte Click-Spur mit „CLK“ markieren');
+  } else if (next && !engine.clickCues.length) {
+    ui.showToast('Auto-Click AN – setze jetzt + ClickOff / + ClickOn');
+  } else {
+    ui.showToast(
+      next
+        ? 'Auto-Click AN: Click folgt den ClickOn/ClickOff-Markierungen'
+        : 'Auto-Click AUS: Click läuft durchgehend'
+    );
+  }
+});
+
+document.getElementById('btn-add-click-off').addEventListener('click', () => {
+  if (!isApproved() || !engine.tracks.length) return;
+  const cue = engine.addClickCue('off', engine.getCurrentTime());
+  if (cue) {
+    ui.showToast('ClickOff gesetzt (ab hier wird Click stummgeschaltet)');
+  }
+});
+
+document.getElementById('btn-add-click-on').addEventListener('click', () => {
+  if (!isApproved() || !engine.tracks.length) return;
+  const cue = engine.addClickCue('on', engine.getCurrentTime());
+  if (cue) {
+    ui.showToast('ClickOn gesetzt (ab hier läuft der Click)');
+  }
+});
+
+document.getElementById('btn-move-click-cue-here').addEventListener('click', () => {
+  if (!isApproved() || !engine.selectedClickCueId) return;
+  const moved = engine.moveClickCue(engine.selectedClickCueId, engine.getCurrentTime());
+  if (moved) {
+    ui.showToast(`${moved.state === 'on' ? 'ClickOn' : 'ClickOff'} verschoben`);
+  }
+});
+
+document.getElementById('btn-delete-click-cue').addEventListener('click', () => {
+  if (!isApproved() || !engine.selectedClickCueId) return;
+  if (engine.removeClickCue(engine.selectedClickCueId)) {
+    ui.showToast('Click-Markierung gelöscht');
   }
 });
 
@@ -1027,7 +1076,7 @@ function openSavePresetDialog(scope) {
     if (!currentAuth.isAdmin || !engine.bandSongId) return;
     presetDialogTitle.textContent = 'Band-Version für alle speichern';
     presetDialogDesc.textContent =
-      'Speichert Lautstärken, Mute/Solo, Panning, Click-Routing, Marker und BPM für alle Bandmitglieder. Neuer Name = neue Version • Gleicher Name = bestehende aktualisieren.';
+      'Speichert Lautstärken, Mute/Solo, Panning, Click-Routing, Click-Automation, Marker und BPM für alle Bandmitglieder. Neuer Name = neue Version • Gleicher Name = bestehende aktualisieren.';
     presetDefaultWrap.hidden = false;
 
     presetNameInput.value = engine.bandPresets.length ? '' : 'Band-Standard (Backing)';
@@ -1035,7 +1084,7 @@ function openSavePresetDialog(scope) {
   } else {
     presetDialogTitle.textContent = 'Private Übungs-Version speichern';
     presetDialogDesc.textContent =
-      'Speichert deinen aktuellen Mix (Fader, Mute/Solo, Marker & BPM) nur für dein Konto. Neuer Name = weitere Version in deiner Liste • Gleicher Name = bestehende aktualisieren.';
+      'Speichert deinen aktuellen Mix (Fader, Mute/Solo, Click-Automation, Marker & BPM) nur für dein Konto. Neuer Name = weitere Version in deiner Liste • Gleicher Name = bestehende aktualisieren.';
     presetDefaultWrap.hidden = true;
     presetNameInput.value = '';
   }
@@ -1110,6 +1159,7 @@ document.getElementById('preset-form').addEventListener('submit', async (e) => {
 
       await libraryService.saveBandPresets(engine.bandSongId, nextList, {
         markers: makeDefault ? engine.markers : null,
+        clickCues: makeDefault ? engine.clickCues : null,
         bpm: makeDefault ? engine.bpm : null
       });
       engine.bandPresets = nextList;
