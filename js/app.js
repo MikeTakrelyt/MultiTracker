@@ -4,7 +4,7 @@ import { ADMIN_EMAIL, R2_UPLOAD_WORKER_URL, getR2UploadWorkerUrl, setR2UploadWor
 import { LibraryService } from './library.js?v=20261203c';
 import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261203c';
 import { UIController, formatUreiOffset, syncRangeInput } from './ui.js?v=20261203d';
-import { WaveformView } from './waveform.js?v=20261203c';
+import { WaveformView } from './waveform.js?v=20261203e';
 
 const engine = new AudioEngine();
 const authService = new AuthService();

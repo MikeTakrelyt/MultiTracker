@@ -1,4 +1,45 @@
 /**
+ * Assigns each tag item `{ x, width }` to the lowest non-overlapping row `0 .. maxRows - 1`.
+ * Falls back to the row ending earliest when all rows are occupied so no label is dropped.
+ * @param {Array<{ x: number, width: number }>} items
+ * @param {{ gap?: number, maxRows?: number }} [options]
+ * @returns {{ placed: Array<{ x: number, width: number, row: number }>, usedRows: number }}
+ */
+export function layoutTagRows(items, { gap = 3, maxRows = 3 } = {}) {
+  if (!Array.isArray(items) || !items.length) {
+    return { placed: [], usedRows: 0 };
+  }
+  const limit = Math.max(1, maxRows);
+  const rowRight = new Array(limit).fill(-Infinity);
+  const placed = [];
+  let maxRowUsed = 0;
+
+  for (const item of items) {
+    let chosen = -1;
+    for (let r = 0; r < limit; r += 1) {
+      if (item.x >= rowRight[r] + gap) {
+        chosen = r;
+        break;
+      }
+    }
+    if (chosen === -1) {
+      let earliestIdx = 0;
+      for (let r = 1; r < limit; r += 1) {
+        if (rowRight[r] < rowRight[earliestIdx]) {
+          earliestIdx = r;
+        }
+      }
+      chosen = earliestIdx;
+    }
+    rowRight[chosen] = Math.max(rowRight[chosen], item.x + item.width);
+    if (chosen > maxRowUsed) maxRowUsed = chosen;
+    placed.push({ ...item, row: chosen });
+  }
+
+  return { placed, usedRows: maxRowUsed + 1 };
+}
+
+/**
  * Interactive combined sum waveform canvas with pointer scrubbing and A/B loop overlay.
  */
 export class WaveformView {
@@ -294,10 +335,10 @@ export class WaveformView {
       }
     }
 
-    // Song structure markers (dashed vertical lines + labels along bottom edge)
+    // Song structure markers (dashed vertical lines + multi-row labels along bottom edge)
     if (this.duration > 0 && this.markers.length > 0) {
       ctx.font = '700 10px Inter, system-ui, sans-serif';
-      let lastLabelRight = -Infinity;
+      const markerItems = [];
       for (const m of this.markers) {
         const mx = Math.max(0, Math.min(w - 1, (m.time / this.duration) * w));
         const color = m.color || '#38bdf8';
@@ -314,24 +355,31 @@ export class WaveformView {
         ctx.restore();
 
         const textW = ctx.measureText(m.label).width;
-        const pillW = Math.min(84, textW + 10);
-        const pillX = Math.min(w - pillW, mx);
-        if (pillX >= lastLabelRight + 3) {
-          ctx.fillStyle = color;
-          ctx.fillRect(pillX, h - 16, pillW, 15);
-          ctx.fillStyle = '#090d12';
-          ctx.fillText(m.label, pillX + 5, h - 5, pillW - 8);
-          lastLabelRight = pillX + pillW;
-        }
+        const pillW = Math.min(92, textW + 10);
+        const pillX = Math.max(0, Math.min(w - pillW, mx));
+        markerItems.push({ x: pillX, width: pillW, label: m.label, color });
+      }
+
+      const { placed, usedRows } = layoutTagRows(markerItems, { gap: 3, maxRows: 3 });
+      const rowH = 15;
+      const rowStep = 17;
+      const baseY = h - usedRows * rowStep + 1;
+
+      for (const item of placed) {
+        const py = baseY + item.row * rowStep;
+        ctx.fillStyle = item.color;
+        ctx.fillRect(item.x, py, item.width, rowH);
+        ctx.fillStyle = '#090d12';
+        ctx.fillText(item.label, item.x + 5, py + 11, item.width - 8);
       }
     }
 
-    // Click-On / Click-Off cues (dotted vertical lines + compact tags along top edge)
+    // Click-On / Click-Off cues (dotted vertical lines + multi-row compact tags along top edge)
     if (this.duration > 0 && this.clickCues.length > 0) {
       ctx.save();
       ctx.globalAlpha = this.clickAutoEnabled ? 0.92 : 0.35;
       ctx.font = '700 9px ui-monospace, SFMono-Regular, Menlo, monospace';
-      let lastTagRight = -Infinity;
+      const cueItems = [];
       for (const cue of this.clickCues) {
         const cx = Math.max(0, Math.min(w - 1, (cue.time / this.duration) * w));
         const color = cue.state === 'on' ? '#22c55e' : '#ef4444';
@@ -348,14 +396,17 @@ export class WaveformView {
         ctx.restore();
 
         const tagW = ctx.measureText(tagText).width + 8;
-        const tagX = Math.min(w - tagW, cx);
-        if (tagX >= lastTagRight + 3) {
-          ctx.fillStyle = color;
-          ctx.fillRect(tagX, 0, tagW, 13);
-          ctx.fillStyle = '#090d12';
-          ctx.fillText(tagText, tagX + 4, 10);
-          lastTagRight = tagX + tagW;
-        }
+        const tagX = Math.max(0, Math.min(w - tagW, cx));
+        cueItems.push({ x: tagX, width: tagW, tagText, color });
+      }
+
+      const { placed } = layoutTagRows(cueItems, { gap: 3, maxRows: 2 });
+      for (const item of placed) {
+        const py = item.row * 14;
+        ctx.fillStyle = item.color;
+        ctx.fillRect(item.x, py, item.width, 13);
+        ctx.fillStyle = '#090d12';
+        ctx.fillText(item.tagText, item.x + 4, py + 10);
       }
       ctx.restore();
     }

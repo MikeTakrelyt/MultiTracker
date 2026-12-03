@@ -750,7 +750,7 @@ body {
 
 .waveform-wrap {
   position: relative;
-  height: 82px;
+  height: 96px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
   overflow: hidden;
