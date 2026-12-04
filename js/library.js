@@ -9,7 +9,8 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
-  where
+  where,
+  writeBatch
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js';
 import {
   deleteObject,
@@ -17,7 +18,7 @@ import {
   ref,
   uploadBytesResumable
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-storage.js';
-import { stemNameFromUrl } from './audio-engine.js?v=20261203c';
+import { stemNameFromUrl } from './audio-engine.js?v=20261204a';
 import {
   COLLECTIONS,
   R2_PUBLIC_BASE_URL,
@@ -26,7 +27,7 @@ import {
   db,
   getR2UploadWorkerUrl,
   storage
-} from './firebase-config.js?v=20261203f';
+} from './firebase-config.js?v=20261204a';
 
 const CLICK_NAME_REGEX = /click|klick|metronom|cue|count/i;
 const ACTIVITY_TYPES = new Set(['app_open', 'song_open', 'song_play', 'preset_save']);
@@ -84,6 +85,13 @@ function splitLoadedMarkers(rawMarkers) {
  * and admin member approvals (`mt_users`).
  */
 export class LibraryService {
+  _songCollection(visibilityOrCollection) {
+    return visibilityOrCollection === 'private' ||
+      visibilityOrCollection === COLLECTIONS.PRIVATE_SONGS
+      ? COLLECTIONS.PRIVATE_SONGS
+      : COLLECTIONS.SONGS;
+  }
+
   /**
    * Subscribes to all protected band songs in Firestore.
    * @param {(songs: Array<object>) => void} onUpdate
@@ -95,7 +103,35 @@ export class LibraryService {
     return onSnapshot(
       q,
       (snap) => {
-        const songs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        const songs = snap.docs.map((d) => ({
+          id: d.id,
+          visibility: 'band',
+          collectionName: COLLECTIONS.SONGS,
+          ...d.data()
+        }));
+        onUpdate(songs);
+      },
+      (err) => onError(err)
+    );
+  }
+
+  /**
+   * Subscribes to admin-only private backing tracks in `mt_private_songs`.
+   * @param {(songs: Array<object>) => void} onUpdate
+   * @param {(err: Error) => void} [onError]
+   * @returns {() => void}
+   */
+  subscribePrivateSongs(onUpdate, onError = () => {}) {
+    const q = query(collection(db, COLLECTIONS.PRIVATE_SONGS), orderBy('createdAt', 'desc'));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const songs = snap.docs.map((d) => ({
+          id: d.id,
+          visibility: 'private',
+          collectionName: COLLECTIONS.PRIVATE_SONGS,
+          ...d.data()
+        }));
         onUpdate(songs);
       },
       (err) => onError(err)
@@ -185,7 +221,7 @@ export class LibraryService {
   /**
    * Saves a song backed by external CORS-enabled stem URLs into Firestore `mt_songs`.
    */
-  async createExternalSong({ title, bpm, notes, stems }, adminUid) {
+  async createExternalSong({ title, bpm, notes, stems, visibility = 'band' }, adminUid) {
     const cleanTitle = (title || '').trim().slice(0, 120);
     if (!cleanTitle) {
       throw new Error('Bitte einen Song-Titel eingeben.');
@@ -194,7 +230,8 @@ export class LibraryService {
       throw new Error('Bitte mindestens eine gültige Stem-URL angeben.');
     }
 
-    const songRef = doc(collection(db, COLLECTIONS.SONGS));
+    const targetCol = this._songCollection(visibility);
+    const songRef = doc(collection(db, targetCol));
     const parsedBpm = bpm ? Number(bpm) : null;
     const preparedStems = stems.slice(0, 32).map((s, idx) => {
       const resolvedName = ((s.name || '').trim() || stemNameFromUrl(s.url, idx)).slice(0, 80);
@@ -227,7 +264,7 @@ export class LibraryService {
    * creating a `<6-char-random>-<first7chars>` folder (e.g. `b5j432-BlackCh`),
    * and writes the resulting song entry into Firestore `mt_songs`.
    */
-  async uploadR2Song({ title, bpm, notes, files, onProgress = () => {} }, adminUid) {
+  async uploadR2Song({ title, bpm, notes, files, visibility = 'band', onProgress = () => {} }, adminUid) {
     const cleanTitle = (title || '').trim().slice(0, 120);
     if (!cleanTitle) {
       throw new Error('Bitte einen Song-Titel eingeben.');
@@ -334,7 +371,8 @@ export class LibraryService {
       uploadedStems[0].click = true;
     }
 
-    const songRef = doc(collection(db, COLLECTIONS.SONGS));
+    const targetCol = this._songCollection(visibility);
+    const songRef = doc(collection(db, targetCol));
     const parsedBpm = bpm ? Number(bpm) : null;
     await setDoc(songRef, {
       title: cleanTitle,
@@ -354,7 +392,7 @@ export class LibraryService {
    * Uploads local stem files to private Firebase Storage (`/mt_songs/{songId}/{filename}`)
    * and writes the song metadata document into Firestore `mt_songs`.
    */
-  async uploadStorageSong({ title, bpm, notes, files, onProgress = () => {} }, adminUid) {
+  async uploadStorageSong({ title, bpm, notes, files, visibility = 'band', onProgress = () => {} }, adminUid) {
     const cleanTitle = (title || '').trim().slice(0, 120);
     if (!cleanTitle) {
       throw new Error('Bitte einen Song-Titel eingeben.');
@@ -371,7 +409,8 @@ export class LibraryService {
       throw new Error('Maximal 32 Stems pro Song erlaubt.');
     }
 
-    const songRef = doc(collection(db, COLLECTIONS.SONGS));
+    const targetCol = this._songCollection(visibility);
+    const songRef = doc(collection(db, targetCol));
     const songId = songRef.id;
     const stems = [];
     const anyRegexClick = sortedFiles.some((f) => CLICK_NAME_REGEX.test(f.name));
@@ -434,8 +473,49 @@ export class LibraryService {
     return songId;
   }
 
+  /**
+   * Moves a song between the Band library (`mt_songs`) and admin-only private library (`mt_private_songs`),
+   * preserving its exact document ID, stems, markers, BPM, and band presets via an atomic batch write.
+   * @param {object} song
+   * @param {'band'|'private'} targetVisibility
+   */
+  async setSongVisibility(song, targetVisibility) {
+    if (!song?.id) return;
+    if (targetVisibility !== 'band' && targetVisibility !== 'private') return;
+
+    const sourceCol = this._songCollection(song.collectionName || song.visibility || 'band');
+    const targetCol = this._songCollection(targetVisibility);
+    if (sourceCol === targetCol) return;
+
+    const payload = {
+      title: String(song.title || 'Unbenannter Song').trim().slice(0, 120) || 'Unbenannter Song',
+      bpm:
+        typeof song.bpm === 'number' && Number.isFinite(song.bpm) && song.bpm >= 20 && song.bpm <= 350
+          ? song.bpm
+          : null,
+      notes: typeof song.notes === 'string' ? song.notes.slice(0, 500) : '',
+      storageType: song.storageType === 'storage' ? 'storage' : 'external',
+      stems: Array.isArray(song.stems) ? song.stems.slice(0, 32) : [],
+      createdBy: String(song.createdBy || auth.currentUser?.uid || '').slice(0, 128),
+      createdAt: song.createdAt || serverTimestamp(),
+      updatedAt: serverTimestamp()
+    };
+    if (Array.isArray(song.markers)) {
+      payload.markers = song.markers.slice(0, 64);
+    }
+    if (Array.isArray(song.bandPresets)) {
+      payload.bandPresets = song.bandPresets.slice(0, 20);
+    }
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, targetCol, song.id), payload);
+    batch.delete(doc(db, sourceCol, song.id));
+    await batch.commit();
+  }
+
   async deleteSong(song) {
     if (!song?.id) return;
+    const sourceCol = this._songCollection(song.collectionName || song.visibility || 'band');
     if (song.storageType === 'storage' && Array.isArray(song.stems)) {
       await Promise.allSettled(
         song.stems
@@ -461,44 +541,51 @@ export class LibraryService {
         }
       }
     }
-    await deleteDoc(doc(db, COLLECTIONS.SONGS, song.id));
+    await deleteDoc(doc(db, sourceCol, song.id));
   }
 
   /**
-   * Saves song structure markers and Click-On/Off cues onto a protected Firestore `mt_songs` document (Admin only).
+   * Saves song structure markers and Click-On/Off cues onto a protected Firestore song document (Admin only).
    * @param {string} songId
    * @param {Array<{id: string, label: string, time: number, color: string}>} markers
    * @param {Array<{id: string, state: 'on'|'off', time: number}>} [clickCues]
+   * @param {string} [collectionName]
    */
-  async saveSongMarkers(songId, markers, clickCues = []) {
+  async saveSongMarkers(songId, markers, clickCues = [], collectionName = COLLECTIONS.SONGS) {
     if (!songId) return;
-    await updateDoc(doc(db, COLLECTIONS.SONGS, songId), {
+    await updateDoc(doc(db, this._songCollection(collectionName), songId), {
       markers: serializeCombinedMarkers(markers, clickCues),
       updatedAt: serverTimestamp()
     });
   }
 
   /**
-   * Saves detected/edited BPM onto a protected Firestore `mt_songs` document (Admin only).
+   * Saves detected/edited BPM onto a protected Firestore song document (Admin only).
    * @param {string} songId
    * @param {number} bpm
+   * @param {string} [collectionName]
    */
-  async saveSongBpm(songId, bpm) {
+  async saveSongBpm(songId, bpm, collectionName = COLLECTIONS.SONGS) {
     if (!songId) return;
     const parsed = Number(bpm);
     if (!Number.isFinite(parsed) || parsed < 20 || parsed > 350) {
       throw new Error('BPM muss zwischen 20 und 350 liegen.');
     }
-    await updateDoc(doc(db, COLLECTIONS.SONGS, songId), {
+    await updateDoc(doc(db, this._songCollection(collectionName), songId), {
       bpm: parsed,
       updatedAt: serverTimestamp()
     });
   }
 
   /**
-   * Saves Band-wide mix presets (and optionally syncs default markers, click cues & BPM) on `mt_songs/{songId}`.
+   * Saves Band-wide mix presets (and optionally syncs default markers, click cues & BPM) on a Firestore song document.
    */
-  async saveBandPresets(songId, bandPresets, { markers = null, clickCues = null, bpm = null } = {}) {
+  async saveBandPresets(
+    songId,
+    bandPresets,
+    { markers = null, clickCues = null, bpm = null } = {},
+    collectionName = COLLECTIONS.SONGS
+  ) {
     if (!songId) return;
     const payload = {
       bandPresets: (Array.isArray(bandPresets) ? bandPresets : []).slice(0, 20),
@@ -510,7 +597,7 @@ export class LibraryService {
     if (typeof bpm === 'number' && Number.isFinite(bpm) && bpm >= 20 && bpm <= 350) {
       payload.bpm = bpm;
     }
-    await updateDoc(doc(db, COLLECTIONS.SONGS, songId), payload);
+    await updateDoc(doc(db, this._songCollection(collectionName), songId), payload);
   }
 
   /**

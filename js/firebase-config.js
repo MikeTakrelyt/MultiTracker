@@ -8,6 +8,7 @@ export const ADMIN_EMAIL = 'daniel.howahl@gmail.com';
 export const COLLECTIONS = {
   USERS: 'mt_users',
   SONGS: 'mt_songs',
+  PRIVATE_SONGS: 'mt_private_songs',
   ACTIVITY: 'mt_activity'
 };
 

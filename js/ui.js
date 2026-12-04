@@ -38,21 +38,6 @@ export function formatPan(pan) {
 }
 
 /**
- * Formats Beat-1 offset in seconds as compact ms or s label (e.g. "+0 ms", "+125 ms", "+1.240 s").
- * @param {number} sec
- * @returns {string}
- */
-export function formatUreiOffset(sec) {
-  const safe = Number.isFinite(sec) ? sec : 0;
-  const sign = safe < -0.0005 ? '−' : '+';
-  const absMs = Math.round(Math.abs(safe) * 1000);
-  if (absMs >= 1000) {
-    return `${sign}${(absMs / 1000).toFixed(3)} s`;
-  }
-  return `${sign}${absMs} ms`;
-}
-
-/**
  * Syncs CSS slider progress custom properties and accessibility valuetext.
  * @param {HTMLInputElement} input
  * @param {string} valueText
@@ -135,14 +120,6 @@ export class UIController {
       btnMoveClickCueHere: document.getElementById('btn-move-click-cue-here'),
       btnDeleteClickCue: document.getElementById('btn-delete-click-cue'),
       clickCuesChips: document.getElementById('click-cues-chips'),
-
-      btnUreiToggle: document.getElementById('btn-urei-toggle'),
-      ureiToggleLabel: document.getElementById('urei-toggle-label'),
-      ureiVolume: document.getElementById('urei-volume'),
-      ureiVolumePct: document.getElementById('urei-volume-pct'),
-      ureiMeter: document.getElementById('urei-meter'),
-      ureiSubdivision: document.getElementById('urei-subdivision'),
-      btnUreiOffsetReset: document.getElementById('btn-urei-offset-reset'),
 
       mixerTracks: document.getElementById('mixer-tracks'),
       masterFader: document.getElementById('master-fader'),
@@ -488,19 +465,6 @@ export class UIController {
     );
     this._renderClickCueChips();
 
-    // Synthetic UREI 964 Click
-    const urei = this.engine.ureiClick || {};
-    const ureiOn = Boolean(urei.enabled);
-    const ureiVolPct = Math.round((Number(urei.volume) ?? 0.8) * 100);
-    this.els.btnUreiToggle.setAttribute('aria-pressed', String(ureiOn));
-    this.els.ureiToggleLabel.textContent = ureiOn ? 'AN' : 'AUS';
-    this.els.ureiVolume.value = String(ureiVolPct);
-    syncRangeInput(this.els.ureiVolume, `${ureiVolPct} Prozent`);
-    this.els.ureiVolumePct.textContent = `${ureiVolPct} %`;
-    this.els.ureiMeter.value = String(urei.beatsPerBar ?? 4);
-    this.els.ureiSubdivision.value = String(urei.subdivision ?? 1);
-    this.els.btnUreiOffsetReset.textContent = formatUreiOffset(urei.offsetSec ?? 0);
-
     // BPM readout & controls
     const hasBpm = typeof this.engine.bpm === 'number' && this.engine.bpm > 0;
     this.els.bpmValue.textContent = hasBpm ? String(this.engine.bpm) : '--';
@@ -658,16 +622,6 @@ export class UIController {
     this.els.clickAutoLiveStatus.classList.remove('is-on', 'is-off', 'is-bypass');
     this.els.btnMoveClickCueHere.disabled = true;
     this.els.btnDeleteClickCue.disabled = true;
-
-    this.els.btnUreiToggle.classList.remove('is-auto-muted');
-    this.els.btnUreiToggle.setAttribute('aria-pressed', 'false');
-    this.els.ureiToggleLabel.textContent = 'AUS';
-    this.els.ureiVolume.value = '80';
-    syncRangeInput(this.els.ureiVolume, '80 Prozent');
-    this.els.ureiVolumePct.textContent = '80 %';
-    this.els.ureiMeter.value = '4';
-    this.els.ureiSubdivision.value = '1';
-    this.els.btnUreiOffsetReset.textContent = '+0 ms';
   }
 
   _renderMarkerChips(selectedSection) {
@@ -761,7 +715,7 @@ export class UIController {
       mode = this.engine.isClickAutoActiveAt(pos) ? 'on' : 'off';
     }
 
-    const visualKey = `${mode}:${Boolean(this.engine.ureiClick?.enabled)}`;
+    const visualKey = mode;
     if (!force && this._lastAutoClickVisual === visualKey) return;
     this._lastAutoClickVisual = visualKey;
 
@@ -781,10 +735,6 @@ export class UIController {
     }
 
     const autoMuted = mode === 'off';
-    const ureiEnabled = Boolean(this.engine.ureiClick?.enabled);
-    const ureiAutoMuted = Boolean(ureiEnabled && autoMuted);
-    this.els.btnUreiToggle.classList.toggle('is-auto-muted', ureiAutoMuted);
-    this.els.ureiToggleLabel.textContent = ureiAutoMuted ? 'AUTO AUS' : ureiEnabled ? 'AN' : 'AUS';
 
     for (const track of this.engine.tracks) {
       const refs = this.trackRefs.get(track.id);

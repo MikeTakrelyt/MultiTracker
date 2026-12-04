@@ -1,9 +1,9 @@
-import { AudioEngine } from './audio-engine.js?v=20261203c';
-import { AuthService } from './auth.js?v=20261203f';
-import { ADMIN_EMAIL, R2_UPLOAD_WORKER_URL, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261203f';
-import { LibraryService } from './library.js?v=20261203f';
+import { AudioEngine } from './audio-engine.js?v=20261204a';
+import { AuthService } from './auth.js?v=20261204a';
+import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261204a';
+import { LibraryService } from './library.js?v=20261204a';
 import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261203c';
-import { UIController, formatUreiOffset, syncRangeInput } from './ui.js?v=20261203d';
+import { UIController } from './ui.js?v=20261204a';
 import { WaveformView } from './waveform.js?v=20261203e';
 
 const engine = new AudioEngine();
@@ -18,12 +18,14 @@ const ui = new UIController(engine, waveform);
 
 let currentAuth = authService.state;
 let unsubSongs = null;
+let unsubPrivateSongs = null;
 let unsubUsers = null;
 let unsubActivity = null;
 let unsubPrivatePresets = null;
 let privatePresetsLocalOnly = false;
 let handledInitialManifest = false;
 let loggedSessionOpenUid = null;
+let currentLoadedSongCollection = COLLECTIONS.SONGS;
 const lastPlayLogBySong = new Map();
 const PLAY_LOG_COOLDOWN_MS = 180_000;
 
@@ -43,6 +45,8 @@ const userDisplayLabel = document.getElementById('user-display-label');
 const userAdminPill = document.getElementById('user-admin-pill');
 const btnOpenAdmin = document.getElementById('btn-open-admin');
 const btnLibraryAddSong = document.getElementById('btn-library-add-song');
+const privateLibraryCard = document.getElementById('private-library-card');
+const btnPrivateAddSong = document.getElementById('btn-private-add-song');
 
 // Pending view elements
 const pendingBadge = document.getElementById('pending-badge');
@@ -60,6 +64,10 @@ function clearFirestoreListeners() {
   if (unsubSongs) {
     unsubSongs();
     unsubSongs = null;
+  }
+  if (unsubPrivateSongs) {
+    unsubPrivateSongs();
+    unsubPrivateSongs = null;
   }
   if (unsubUsers) {
     unsubUsers();
@@ -126,6 +134,7 @@ async function teardownSessionAudio() {
     unsubPrivatePresets();
     unsubPrivatePresets = null;
   }
+  currentLoadedSongCollection = COLLECTIONS.SONGS;
   if (engine.tracks.length || engine.isPlaying) {
     await engine.reset();
     ui.clearToDropzone();
@@ -175,6 +184,7 @@ authService.subscribe(async (state) => {
     handledInitialManifest = false;
     loggedSessionOpenUid = null;
     lastPlayLogBySong.clear();
+    privateLibraryCard.hidden = true;
     await teardownSessionAudio();
 
     authView.hidden = false;
@@ -192,10 +202,12 @@ authService.subscribe(async (state) => {
   userAdminPill.hidden = !state.isAdmin;
   btnOpenAdmin.hidden = !state.isAdmin;
   btnLibraryAddSong.hidden = !state.isAdmin;
+  privateLibraryCard.hidden = !state.isAdmin;
   userTopbarActions.hidden = false;
 
   if (state.status === 'pending' || state.status === 'rejected') {
     clearFirestoreListeners();
+    privateLibraryCard.hidden = true;
     await teardownSessionAudio();
 
     authView.hidden = true;
@@ -264,6 +276,21 @@ authService.subscribe(async (state) => {
     unsubUsers = libraryService.subscribeUsers(
       (users) => renderAdminUsers(users),
       () => renderAdminUsers([], 'Nutzerliste konnte nicht geladen werden.')
+    );
+  }
+
+  if (state.isAdmin && !unsubPrivateSongs && !state.rulesSetupNeeded) {
+    unsubPrivateSongs = libraryService.subscribePrivateSongs(
+      (songs) => renderPrivateSongs(songs),
+      (err) => {
+        const isPerm = err?.code === 'permission-denied';
+        renderPrivateSongs(
+          [],
+          isPerm
+            ? 'Private Songs sind in Firestore noch nicht freigeschaltet: Bitte mt_private_songs aus firestore.rules in Firebase ergänzen.'
+            : 'Private Songs konnten nicht geladen werden.'
+        );
+      }
     );
   }
 
@@ -416,27 +443,26 @@ async function performLogout() {
 document.getElementById('btn-logout').addEventListener('click', performLogout);
 document.getElementById('btn-pending-logout').addEventListener('click', performLogout);
 
-// --- Band Song Library Rendering ---
+// --- Band & Private Song Library Rendering ---
 const bandSongsList = document.getElementById('band-songs-list');
+const privateSongsList = document.getElementById('private-songs-list');
 
-function renderBandSongs(songs, errorText = '') {
-  bandSongsList.innerHTML = '';
+function renderSongList(containerEl, songs, { errorText = '', emptyText, isPrivateList = false }) {
+  containerEl.innerHTML = '';
 
   if (errorText) {
     const p = document.createElement('p');
     p.className = 'library-empty';
     p.textContent = errorText;
-    bandSongsList.appendChild(p);
+    containerEl.appendChild(p);
     return;
   }
 
   if (!songs.length) {
     const p = document.createElement('p');
     p.className = 'library-empty';
-    p.textContent = currentAuth.isAdmin
-      ? 'Noch keine Band-Songs gespeichert. Klicke oben rechts auf „+ Song hinzufügen“.'
-      : 'Noch keine Band-Songs vom Admin bereitgestellt. Du kannst unten eigene Stems oder Demo-Stems laden.';
-    bandSongsList.appendChild(p);
+    p.textContent = emptyText;
+    containerEl.appendChild(p);
     return;
   }
 
@@ -473,6 +499,36 @@ function renderBandSongs(songs, errorText = '') {
     actions.appendChild(btnLoad);
 
     if (currentAuth.isAdmin) {
+      const btnVis = document.createElement('button');
+      btnVis.type = 'button';
+      btnVis.className = isPrivateList ? 'btn btn-accent btn-sm' : 'btn btn-ghost btn-sm';
+      btnVis.textContent = isPrivateList ? 'Für Band aktivieren' : 'Für Band aus';
+      btnVis.title = isPrivateList
+        ? 'Diesen Song für alle Bandmitglieder sichtbar machen'
+        : 'Für die Band deaktivieren – nur noch unter „Meine Songs“ sichtbar';
+      btnVis.addEventListener('click', async () => {
+        const target = isPrivateList ? 'band' : 'private';
+        btnVis.disabled = true;
+        try {
+          await libraryService.setSongVisibility(song, target);
+          ui.showToast(
+            isPrivateList
+              ? `„${song.title}“ für die Band aktiviert`
+              : `„${song.title}“ für die Band deaktiviert (nur für dich sichtbar)`
+          );
+        } catch (err) {
+          const isPerm = err?.code === 'permission-denied' || /permission/i.test(err?.message || '');
+          ui.showError(
+            isPerm
+              ? 'Keine Berechtigung in Firestore: Bitte die mt_private_songs-Regel aus firestore.rules in Firebase ergänzen und veröffentlichen.'
+              : err.message || 'Sichtbarkeit konnte nicht geändert werden.'
+          );
+        } finally {
+          btnVis.disabled = false;
+        }
+      });
+      actions.appendChild(btnVis);
+
       const btnDel = document.createElement('button');
       btnDel.type = 'button';
       btnDel.className = 'btn btn-danger btn-sm';
@@ -490,13 +546,34 @@ function renderBandSongs(songs, errorText = '') {
     }
 
     row.append(meta, actions);
-    bandSongsList.appendChild(row);
+    containerEl.appendChild(row);
   }
+}
+
+function renderBandSongs(songs, errorText = '') {
+  renderSongList(bandSongsList, songs, {
+    errorText,
+    emptyText: currentAuth.isAdmin
+      ? 'Noch keine Band-Songs gespeichert. Klicke oben rechts auf „+ Song hinzufügen“.'
+      : 'Noch keine Band-Songs vom Admin bereitgestellt.',
+    isPrivateList: false
+  });
+}
+
+function renderPrivateSongs(songs, errorText = '') {
+  renderSongList(privateSongsList, songs, {
+    errorText,
+    emptyText: 'Noch keine privaten Backing Tracks gespeichert.',
+    isPrivateList: true
+  });
 }
 
 async function loadBandSong(song) {
   if (!isApproved()) return;
   ui.hideError();
+  currentLoadedSongCollection =
+    song?.collectionName ||
+    (song?.visibility === 'private' ? COLLECTIONS.PRIVATE_SONGS : COLLECTIONS.SONGS);
   try {
     const total = song.stems?.length || 1;
     ui.showLoading(`Lade „${song.title}“…`, 0, total);
@@ -504,6 +581,7 @@ async function loadBandSong(song) {
       ui.showLoading(`Lade: ${label}`, current, tot);
     });
   } catch (err) {
+    currentLoadedSongCollection = COLLECTIONS.SONGS;
     ui.showError(err.message || 'Song konnte nicht geladen werden.');
   } finally {
     ui.hideLoading();
@@ -530,6 +608,9 @@ const adminSongExternalBox = document.getElementById('admin-song-external-box');
 const adminSongStorageBox = document.getElementById('admin-song-storage-box');
 const btnSongModeExternal = document.getElementById('btn-song-mode-external');
 const btnSongModeStorage = document.getElementById('btn-song-mode-storage');
+const btnSongScopeBand = document.getElementById('btn-song-scope-band');
+const btnSongScopePrivate = document.getElementById('btn-song-scope-private');
+const adminSongScopeHelp = document.getElementById('admin-song-scope-help');
 const adminDialogError = document.getElementById('admin-dialog-error');
 const btnSubmitAdminSong = document.getElementById('btn-submit-admin-song');
 const adminFilesPreview = document.getElementById('admin-files-preview');
@@ -541,6 +622,19 @@ const adminR2WorkerWrap = document.getElementById('admin-r2-worker-wrap');
 const adminR2WorkerUrlInput = document.getElementById('admin-r2-worker-url');
 
 let adminSongMode = 'storage';
+let adminSongVisibility = 'band';
+
+function setAdminSongVisibility(scope) {
+  const isPrivate = scope === 'private';
+  adminSongVisibility = isPrivate ? 'private' : 'band';
+  btnSongScopeBand.classList.toggle('is-active', !isPrivate);
+  btnSongScopePrivate.classList.toggle('is-active', isPrivate);
+  btnSongScopeBand.setAttribute('aria-pressed', String(!isPrivate));
+  btnSongScopePrivate.setAttribute('aria-pressed', String(isPrivate));
+  adminSongScopeHelp.textContent = isPrivate
+    ? 'Nur für dich unter „Meine Songs“ sichtbar – du kannst ihn später jederzeit für die Band aktivieren.'
+    : 'Für alle freigeschalteten Bandmitglieder in der Band-Songbibliothek sichtbar.';
+}
 
 function switchAdminTab(tab) {
   const activeTab = tab === 'songs' || tab === 'activity' ? tab : 'users';
@@ -568,9 +662,10 @@ function setAdminSongMode(mode) {
   adminDialogError.hidden = true;
 }
 
-function openAdminDialog(defaultTab = 'users') {
+function openAdminDialog(defaultTab = 'users', { songVisibility = 'band' } = {}) {
   if (!isApproved() || !currentAuth.isAdmin) return;
   switchAdminTab(defaultTab);
+  setAdminSongVisibility(songVisibility);
   adminUploadProgress.hidden = true;
   adminR2WorkerWrap.hidden = Boolean(R2_UPLOAD_WORKER_URL);
   if (!R2_UPLOAD_WORKER_URL) {
@@ -613,8 +708,11 @@ tabAdminSongs.addEventListener('click', () => switchAdminTab('songs'));
 tabAdminActivity.addEventListener('click', () => switchAdminTab('activity'));
 btnSongModeExternal.addEventListener('click', () => setAdminSongMode('external'));
 btnSongModeStorage.addEventListener('click', () => setAdminSongMode('storage'));
+btnSongScopeBand.addEventListener('click', () => setAdminSongVisibility('band'));
+btnSongScopePrivate.addEventListener('click', () => setAdminSongVisibility('private'));
 btnOpenAdmin.addEventListener('click', () => openAdminDialog('users'));
-btnLibraryAddSong.addEventListener('click', () => openAdminDialog('songs'));
+btnLibraryAddSong.addEventListener('click', () => openAdminDialog('songs', { songVisibility: 'band' }));
+btnPrivateAddSong.addEventListener('click', () => openAdminDialog('songs', { songVisibility: 'private' }));
 document.getElementById('btn-close-admin-dialog').addEventListener('click', () => adminDialog.close());
 document.getElementById('btn-cancel-admin-dialog').addEventListener('click', () => adminDialog.close());
 
@@ -829,6 +927,7 @@ adminSongForm.addEventListener('submit', async (e) => {
     const title = adminSongTitle.value;
     const bpm = adminSongBpm.value;
     const notes = adminSongNotes.value;
+    const visibility = adminSongVisibility;
     const adminUid = currentAuth.user.uid;
 
     if (adminSongMode === 'external') {
@@ -839,7 +938,7 @@ adminSongForm.addEventListener('submit', async (e) => {
       for (const s of stems) {
         s.url = new URL(s.url).href;
       }
-      await libraryService.createExternalSong({ title, bpm, notes, stems }, adminUid);
+      await libraryService.createExternalSong({ title, bpm, notes, stems, visibility }, adminUid);
     } else {
       const files = adminSongFiles.files;
       if (!files || !files.length) {
@@ -863,6 +962,7 @@ adminSongForm.addEventListener('submit', async (e) => {
           bpm,
           notes,
           files,
+          visibility,
           onProgress: ({ current, total, label }) => {
             const pct = total > 0 ? Math.min(100, Math.round((current / total) * 100)) : 0;
             adminUploadLabel.textContent = label;
@@ -872,18 +972,30 @@ adminSongForm.addEventListener('submit', async (e) => {
         },
         adminUid
       );
-      ui.showToast(`Song in R2-Ordner „${res.folder}“ hochgeladen`);
+      ui.showToast(
+        visibility === 'private'
+          ? `Privater Song in R2-Ordner „${res.folder}“ hochgeladen`
+          : `Band-Song in R2-Ordner „${res.folder}“ hochgeladen`
+      );
     }
 
     adminSongForm.reset();
+    setAdminSongVisibility('band');
     adminFilesPreview.innerHTML = '';
     adminFilesPreview.hidden = true;
     adminDialog.close();
     if (adminSongMode === 'external') {
-      ui.showToast('Band-Song zur geschützten Bibliothek hinzugefügt');
+      ui.showToast(
+        visibility === 'private'
+          ? 'Privater Song unter „Meine Songs“ gespeichert'
+          : 'Band-Song zur geschützten Bibliothek hinzugefügt'
+      );
     }
   } catch (err) {
-    adminDialogError.textContent = err.message || 'Song konnte nicht gespeichert werden.';
+    const isPerm = err?.code === 'permission-denied' || /permission/i.test(err?.message || '');
+    adminDialogError.textContent = isPerm && adminSongVisibility === 'private'
+      ? 'Keine Berechtigung für private Songs: Bitte mt_private_songs aus firestore.rules in Firebase ergänzen und veröffentlichen.'
+      : err.message || 'Song konnte nicht gespeichert werden.';
     adminDialogError.hidden = false;
   } finally {
     adminUploadProgress.hidden = true;
@@ -1008,8 +1120,13 @@ document.getElementById('btn-delete-marker').addEventListener('click', () => {
 document.getElementById('btn-save-band-markers').addEventListener('click', async () => {
   if (!isApproved() || !currentAuth.isAdmin || !engine.bandSongId) return;
   try {
-    await libraryService.saveSongMarkers(engine.bandSongId, engine.markers, engine.clickCues);
-    ui.showToast('Marker & Click-Automation für die ganze Band gespeichert');
+    await libraryService.saveSongMarkers(
+      engine.bandSongId,
+      engine.markers,
+      engine.clickCues,
+      currentLoadedSongCollection
+    );
+    ui.showToast('Marker & Click-Automation gespeichert');
   } catch (err) {
     ui.showError(err.message || 'Marker konnten nicht in Firestore gespeichert werden.');
   }
@@ -1020,7 +1137,7 @@ document.getElementById('btn-click-auto-toggle').addEventListener('click', () =>
   if (!isApproved() || !engine.tracks.length) return;
   const next = !engine.clickAutoEnabled;
   engine.setClickAutoEnabled(next);
-  if (next && !engine.tracks.some((t) => t.isClick) && !engine.ureiClick.enabled) {
+  if (next && !engine.tracks.some((t) => t.isClick)) {
     ui.showToast('Auto-Click AN – Hinweis: Bitte Click-Spur mit „CLK“ markieren');
   } else if (next && !engine.clickCues.length) {
     ui.showToast('Auto-Click AN – setze jetzt + ClickOff / + ClickOn');
@@ -1062,75 +1179,6 @@ document.getElementById('btn-delete-click-cue').addEventListener('click', () => 
   if (engine.removeClickCue(engine.selectedClickCueId)) {
     ui.showToast('Click-Markierung gelöscht');
   }
-});
-
-// --- Synthetic UREI 964 Click Controls ---
-const ureiVolumeInput = document.getElementById('urei-volume');
-const ureiVolumePct = document.getElementById('urei-volume-pct');
-
-document.getElementById('btn-urei-toggle').addEventListener('click', () => {
-  if (!isApproved() || !engine.tracks.length) return;
-  const next = !engine.ureiClick.enabled;
-  engine.setUreiClickEnabled(next);
-  ui.showToast(
-    next
-      ? `UREI Click AN (${engine.bpm || 120} BPM)`
-      : 'UREI Click AUS'
-  );
-});
-
-const onUreiVolInput = () => {
-  if (!isApproved()) return;
-  const pct = Number(ureiVolumeInput.value);
-  engine.setUreiClickVolume(pct / 100);
-  syncRangeInput(ureiVolumeInput, `${pct} Prozent`);
-  ureiVolumePct.textContent = `${pct} %`;
-};
-
-ureiVolumeInput.addEventListener('input', onUreiVolInput);
-ureiVolumeInput.addEventListener('dblclick', () => {
-  ureiVolumeInput.value = '80';
-  onUreiVolInput();
-});
-
-document.getElementById('urei-meter').addEventListener('change', (e) => {
-  if (!isApproved()) return;
-  engine.setUreiClickConfig({ beatsPerBar: Number(e.target.value) });
-});
-
-document.getElementById('urei-subdivision').addEventListener('change', (e) => {
-  if (!isApproved()) return;
-  engine.setUreiClickConfig({ subdivision: Number(e.target.value) });
-});
-
-document.getElementById('btn-urei-offset-minus').addEventListener('click', () => {
-  if (!isApproved()) return;
-  engine.nudgeUreiOffset(-0.005);
-});
-
-document.getElementById('btn-urei-offset-plus').addEventListener('click', () => {
-  if (!isApproved()) return;
-  engine.nudgeUreiOffset(0.005);
-});
-
-document.getElementById('btn-urei-offset-reset').addEventListener('click', () => {
-  if (!isApproved()) return;
-  engine.setUreiClickConfig({ offsetSec: 0 });
-  ui.showToast('UREI Offset auf +0 ms zurückgesetzt');
-});
-
-document.getElementById('btn-urei-beat1-here').addEventListener('click', () => {
-  if (!isApproved() || !engine.tracks.length) return;
-  const sec = engine.setUreiBeat1Here();
-  if (sec !== null) {
-    ui.showToast(`Beat 1 gesetzt (${formatUreiOffset(sec)})`);
-  }
-});
-
-document.getElementById('btn-urei-offset-auto').addEventListener('click', () => {
-  if (!isApproved() || !engine.tracks.length) return;
-  const sec = engine.autoDetectUreiOffset();
-  ui.showToast(`Erster Beat erkannt: ${formatUreiOffset(sec)}`);
 });
 
 // --- BPM Controls & Tap Tempo ---
@@ -1187,10 +1235,10 @@ document.getElementById('btn-bpm-tap').addEventListener('click', () => {
 document.getElementById('btn-save-band-bpm').addEventListener('click', async () => {
   if (!isApproved() || !currentAuth.isAdmin || !engine.bandSongId || !engine.bpm) return;
   try {
-    await libraryService.saveSongBpm(engine.bandSongId, engine.bpm);
+    await libraryService.saveSongBpm(engine.bandSongId, engine.bpm, currentLoadedSongCollection);
     engine.bandSongBpm = engine.bpm;
     ui.syncAllState();
-    ui.showToast(`BPM (${engine.bpm}) für die Band gespeichert`);
+    ui.showToast(`BPM (${engine.bpm}) gespeichert`);
   } catch (err) {
     ui.showError(err.message || 'BPM konnten nicht gespeichert werden.');
   }
@@ -1326,11 +1374,16 @@ document.getElementById('preset-form').addEventListener('submit', async (e) => {
         updatedAtMs: Date.now()
       });
 
-      await libraryService.saveBandPresets(engine.bandSongId, nextList, {
-        markers: makeDefault ? engine.markers : null,
-        clickCues: makeDefault ? engine.clickCues : null,
-        bpm: makeDefault ? engine.bpm : null
-      });
+      await libraryService.saveBandPresets(
+        engine.bandSongId,
+        nextList,
+        {
+          markers: makeDefault ? engine.markers : null,
+          clickCues: makeDefault ? engine.clickCues : null,
+          bpm: makeDefault ? engine.bpm : null
+        },
+        currentLoadedSongCollection
+      );
       engine.bandPresets = nextList;
       if (makeDefault && engine.bpm) engine.bandSongBpm = engine.bpm;
       engine.activePresetKey = `band:${presetId}`;
@@ -1422,7 +1475,7 @@ document.getElementById('btn-delete-preset').addEventListener('click', async () 
       const id = val.slice(5);
       if (!window.confirm('Diese Band-Version für alle Mitglieder wirklich löschen?')) return;
       const next = engine.bandPresets.filter((p) => p.id !== id);
-      await libraryService.saveBandPresets(engine.bandSongId, next);
+      await libraryService.saveBandPresets(engine.bandSongId, next, {}, currentLoadedSongCollection);
       engine.bandPresets = next;
       engine.activePresetKey = '';
       engine._persistMix();
@@ -1453,6 +1506,7 @@ async function returnToSongList(toastMessage) {
     unsubPrivatePresets();
     unsubPrivatePresets = null;
   }
+  currentLoadedSongCollection = COLLECTIONS.SONGS;
   await engine.reset();
   ui.clearToDropzone();
   ui.hideError();

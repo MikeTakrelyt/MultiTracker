@@ -617,8 +617,37 @@ body {
   color: var(--text-secondary);
 }
 
+.library-card-private {
+  border-color: rgba(245, 158, 11, 0.35);
+  background: radial-gradient(circle at top right, rgba(245, 158, 11, 0.06), transparent 45%),
+    var(--bg-surface);
+}
+
+.visibility-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  vertical-align: middle;
+}
+
+.visibility-badge.is-private {
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  color: #fde68a;
+}
+
+.scope-help {
+  margin-top: -6px;
+  margin-bottom: 10px;
+}
+
 .song-item-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
@@ -1017,59 +1046,6 @@ body {
 
 .click-cue-chip.is-selected {
   box-shadow: 0 0 0 1px var(--marker-color, var(--accent));
-}
-
-/* --- Synthetic UREI 964 Click Generator --- */
-.urei-click-section {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border-subtle);
-}
-
-.urei-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.urei-main-group,
-.urei-grid-group,
-.urei-vol-group,
-.urei-offset-group {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.urei-vol-label {
-  font-size: 0.74rem;
-  font-weight: 600;
-  color: var(--text-secondary);
-  margin-left: 4px;
-}
-
-input[type="range"].urei-volume-slider {
-  inline-size: 92px;
-  block-size: 1.75rem;
-  --slider-thumb-size: 0.9rem;
-  --slider-thumb-radius: 50%;
-  --slider-fill-color: var(--amber);
-}
-
-.urei-vol-pct {
-  min-width: 38px;
-  font-size: 0.74rem;
-  color: var(--text-secondary);
-}
-
-.urei-offset-readout {
-  min-width: 68px;
-  text-align: center;
 }
 
 /* --- Band & Private Mix Versions Bar --- */

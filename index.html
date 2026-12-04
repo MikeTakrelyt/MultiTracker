@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#0b0e14">
   <title>MultiTracker – Web Audio Stem Player</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e14'/%3E%3Crect x='12' y='18' width='8' height='28' rx='3' fill='%2338bdf8'/%3E%3Crect x='28' y='10' width='8' height='44' rx='3' fill='%2322c55e'/%3E%3Crect x='44' y='24' width='8' height='22' rx='3' fill='%23f59e0b'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./css/styles.css?v=20261203f">
-  <script type="module" src="./js/app.js?v=20261203f"></script>
+  <link rel="stylesheet" href="./css/styles.css?v=20261204a">
+  <script type="module" src="./js/app.js?v=20261204a"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -229,6 +229,21 @@
               <p class="library-empty">Lade Songbibliothek…</p>
             </div>
           </section>
+
+          <section id="private-library-card" class="library-card library-card-private" hidden aria-label="Meine privaten Backing Tracks">
+            <div class="library-header">
+              <div>
+                <h2>Meine Songs <span class="visibility-badge is-private">Nur für mich</span></h2>
+                <p class="library-sub">Private Backing Tracks – nur für dich sichtbar, jederzeit für die Band aktivierbar</p>
+              </div>
+              <button type="button" id="btn-private-add-song" class="btn btn-secondary btn-sm">
+                + Privaten Song hinzufügen
+              </button>
+            </div>
+            <div id="private-songs-list" class="band-songs-list">
+              <p class="library-empty">Noch keine privaten Songs gespeichert.</p>
+            </div>
+          </section>
         </div>
       </section>
 
@@ -380,66 +395,7 @@
 
               <div class="markers-chips-row">
                 <div id="click-cues-chips" class="markers-chips" role="list" aria-label="Click-Automation Markierungen"></div>
-                <span class="markers-hint">Steuert automatisch alle CLK-Spuren &amp; UREI Click • Switch AUS = Click läuft durchgehend</span>
-              </div>
-            </div>
-
-            <div class="urei-click-section" aria-label="Synthetischer UREI 964 Click-Generator">
-              <div class="urei-toolbar">
-                <div class="urei-main-group">
-                  <button
-                    type="button"
-                    id="btn-urei-toggle"
-                    class="btn btn-sm btn-click-auto"
-                    aria-pressed="false"
-                    title="Synthetischen UREI-Click basierend auf Song-BPM ein-/ausschalten (folgt Click L / Band R & Auto-Click)"
-                  >
-                    <span class="mode-dot" aria-hidden="true"></span>
-                    <span>UREI Click: <strong id="urei-toggle-label">AUS</strong></span>
-                  </button>
-
-                  <div class="urei-vol-group">
-                    <label for="urei-volume" class="urei-vol-label">Pegel</label>
-                    <input
-                      type="range"
-                      id="urei-volume"
-                      class="urei-volume-slider"
-                      min="0"
-                      max="100"
-                      step="1"
-                      value="80"
-                      aria-label="UREI Click Lautstärke"
-                    >
-                    <span id="urei-volume-pct" class="mono urei-vol-pct">80 %</span>
-                  </div>
-                </div>
-
-                <div class="urei-grid-group">
-                  <select id="urei-meter" class="select-input" aria-label="UREI Taktart">
-                    <option value="4" selected>4/4</option>
-                    <option value="3">3/4</option>
-                    <option value="6">6/8</option>
-                    <option value="0">Ohne Akzent</option>
-                  </select>
-
-                  <select id="urei-subdivision" class="select-input" aria-label="UREI Unterteilung">
-                    <option value="1" selected>¼</option>
-                    <option value="2">⅛</option>
-                  </select>
-
-                  <div class="urei-offset-group" role="group" aria-label="Beat-1 Start-Offset">
-                    <button type="button" id="btn-urei-offset-minus" class="btn btn-sm btn-ghost" title="Click-Grid 5 ms nach vorne schieben">−5 ms</button>
-                    <button type="button" id="btn-urei-offset-reset" class="btn btn-sm btn-ghost mono urei-offset-readout" title="Aktueller Beat-1 Offset (Klick = auf 0 ms zurücksetzen)">+0 ms</button>
-                    <button type="button" id="btn-urei-offset-plus" class="btn btn-sm btn-ghost" title="Click-Grid 5 ms nach hinten schieben">+5 ms</button>
-                  </div>
-
-                  <button type="button" id="btn-urei-beat1-here" class="btn btn-sm btn-secondary" title="Aktuelle Wiedergabeposition als Beat 1 setzen">
-                    Beat 1 hier
-                  </button>
-                  <button type="button" id="btn-urei-offset-auto" class="btn btn-sm btn-ghost" title="Ersten Beat automatisch in den Stems erkennen">
-                    Auto
-                  </button>
-                </div>
+                <span class="markers-hint">Steuert automatisch alle CLK-Spuren • Switch AUS = Click läuft durchgehend</span>
               </div>
             </div>
           </div>
@@ -565,7 +521,7 @@
           Mitglieder &amp; Freigaben
         </button>
         <button type="button" id="tab-admin-songs" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-admin-songs">
-          Band-Song hinzufügen
+          Song hinzufügen
         </button>
         <button type="button" id="tab-admin-activity" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-admin-activity">
           Aktivität
@@ -582,6 +538,19 @@
 
         <div id="panel-admin-songs" class="tab-panel" role="tabpanel" aria-labelledby="tab-admin-songs" hidden>
           <form id="admin-song-form">
+            <label class="field-label">Sichtbarkeit</label>
+            <div class="source-switch visibility-switch" role="group" aria-label="Sichtbarkeit des Songs">
+              <button type="button" id="btn-song-scope-band" class="tab-btn is-active" aria-pressed="true">
+                Für Band
+              </button>
+              <button type="button" id="btn-song-scope-private" class="tab-btn" aria-pressed="false">
+                Für mich (privat)
+              </button>
+            </div>
+            <p id="admin-song-scope-help" class="field-help scope-help">
+              Für alle freigeschalteten Bandmitglieder in der Band-Songbibliothek sichtbar.
+            </p>
+
             <div class="form-row-2">
               <div>
                 <label for="admin-song-title" class="field-label">Song-Titel</label>

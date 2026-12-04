@@ -242,7 +242,7 @@ export class AudioEngine extends EventTarget {
       this.masterSplitter.connect(this.masterAnalyserR, 1);
 
       this.ureiGainNode = this.ctx.createGain();
-      this.ureiGainNode.gain.value = this.ureiClick.enabled ? this.ureiClick.volume : 0;
+      this.ureiGainNode.gain.value = 0;
       this.ureiAutoGainNode = this.ctx.createGain();
       this.ureiAutoGainNode.gain.value = 1.0;
       this.ureiPannerNode = this.ctx.createStereoPanner();
@@ -251,13 +251,8 @@ export class AudioEngine extends EventTarget {
       this.ureiGainNode.connect(this.ureiAutoGainNode);
       this.ureiAutoGainNode.connect(this.ureiPannerNode);
       this.ureiPannerNode.connect(this.masterGain);
-      this._ureiBuffers = createUreiBuffers(this.ctx);
-      this._ureiSamplePromise = loadUreiSampleBuffers(this.ctx)
-        .then((loaded) => {
-          this._ureiBuffers = loaded;
-          return loaded;
-        })
-        .catch(() => this._ureiBuffers);
+      this._ureiBuffers = null;
+      this._ureiSamplePromise = null;
     }
 
     if (this.ctx.state === 'suspended') {
@@ -511,9 +506,7 @@ export class AudioEngine extends EventTarget {
       if (typeof saved.clickAutoEnabled === 'boolean') {
         this.clickAutoEnabled = saved.clickAutoEnabled;
       }
-      if (saved.ureiClick && typeof saved.ureiClick === 'object') {
-        this.ureiClick = normalizeUreiConfig(saved.ureiClick, this.duration);
-      }
+      this.ureiClick = { ...DEFAULT_UREI_CONFIG, enabled: false };
       if (typeof saved.bpm === 'number') {
         const cleanBpm = roundBpm(saved.bpm);
         if (cleanBpm) {
@@ -1333,20 +1326,10 @@ export class AudioEngine extends EventTarget {
 
   // --- Synthetic UREI 964 Click Generator & Lookahead Scheduler ---
 
-  setUreiClickEnabled(enabled) {
-    const next = Boolean(enabled);
-    this.ureiClick.enabled = next;
-    if (next && (!this.bpm || this.bpm < 20) && this.tracks.length) {
-      const detected = this.detectBpm({ persist: false, silent: true });
-      if (!detected?.bpm && !this.bpm) {
-        this.bpm = 120;
-        this.bpmSource = 'Manuell';
-      }
-    }
+  setUreiClickEnabled() {
+    this.ureiClick.enabled = false;
+    this._stopUreiScheduler();
     this._applyRoutingAndGains();
-    this._rescheduleUreiLive();
-    this._rescheduleClickAutomationLive();
-    this._persistMix();
     this.dispatchEvent(new CustomEvent('statechange'));
   }
 
@@ -1630,9 +1613,7 @@ export class AudioEngine extends EventTarget {
     if (typeof snapshot.clickAutoEnabled === 'boolean') {
       this.clickAutoEnabled = snapshot.clickAutoEnabled;
     }
-    if (snapshot.ureiClick && typeof snapshot.ureiClick === 'object') {
-      this.ureiClick = normalizeUreiConfig(snapshot.ureiClick, this.duration);
-    }
+    this.ureiClick = { ...DEFAULT_UREI_CONFIG, enabled: false };
     if (applyBpm && typeof snapshot.bpm === 'number') {
       const clean = roundBpm(snapshot.bpm);
       if (clean) {

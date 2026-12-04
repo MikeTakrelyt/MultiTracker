@@ -4,7 +4,7 @@ rules_version = '2';
 // Merge-Ready Cloud Firestore Security Rules — MultiTracker
 // =============================================================================
 // Target Firebase Project : unserrezeptbuch-ce759 (Standard `(default)` database)
-// Collections Managed     : mt_users, mt_users/{uid}/mt_presets, mt_songs, mt_activity
+// Collections Managed     : mt_users, mt_users/{uid}/mt_presets, mt_songs, mt_private_songs, mt_activity
 //
 // IMPORTANT MERGE INSTRUCTIONS:
 // MultiTracker shares the Firebase project `unserrezeptbuch-ce759` with an
@@ -12,8 +12,9 @@ rules_version = '2';
 // Firebase Console:
 //   1. DO NOT overwrite the existing `UnserRezeptbuch` match blocks or helpers.
 //   2. Copy the `mt*` helper/validator functions and the `match /mt_users/{uid}`,
-//      `match /mt_songs/{songId}`, and `match /mt_activity/{activityId}` blocks
-//      into your existing `match /databases/{database}/documents { ... }` block.
+//      `match /mt_songs/{songId}`, `match /mt_private_songs/{songId}`,
+//      and `match /mt_activity/{activityId}` blocks into your existing
+//      `match /databases/{database}/documents { ... }` block.
 //   3. All MultiTracker helper and validator functions are prefixed with `mt`
 //      to avoid symbol collisions with `UnserRezeptbuch`.
 //   4. Keep the final default-deny `match /{document=**}` fallback at the
@@ -34,7 +35,7 @@ rules_version = '2';
 //   - createdAt   : timestamp (required, immutable)
 //   - updatedAt   : timestamp (required)
 //
-// Collection: mt_songs
+// Collection: mt_songs & mt_private_songs (admin-only personal backing tracks)
 // Document ID: {songId}
 // Fields:
 //   - title       : string (required, 1..120 chars)
@@ -285,6 +286,29 @@ service cloud.firestore {
         && request.resource.data.createdAt == resource.data.createdAt;
 
       // Only admins may delete songs.
+      allow delete: if mtIsAdmin();
+    }
+
+    // =========================================================================
+    // Collection: mt_private_songs (Admin-only personal backing tracks)
+    // =========================================================================
+
+    match /mt_private_songs/{songId} {
+      // Admin-only personal songs / backing tracks.
+      allow read: if mtIsAdmin();
+
+      // Only admins may create personal songs; createdBy must match auth UID.
+      allow create: if mtIsAdmin()
+        && mtIsValidSong(request.resource.data)
+        && request.resource.data.createdBy == request.auth.uid;
+
+      // Only admins may update personal songs; createdBy and createdAt are immutable.
+      allow update: if mtIsAdmin()
+        && mtIsValidSong(request.resource.data)
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt;
+
+      // Only admins may delete personal songs.
       allow delete: if mtIsAdmin();
     }
 
