@@ -1,3 +1,11 @@
+import {
+  buildSongCacheKey,
+  decodedSongCache,
+  fetchStemArrayBuffer,
+  getRecommendedConcurrency,
+  recordSongCached,
+  runWithConcurrency
+} from './audio-cache.js?v=20261204b';
 import { detectBpmFromTracks, roundBpm } from './bpm-detector.js?v=20261203c';
 import { computeSongId, loadMix, saveMix } from './storage.js?v=20261203c';
 import {
@@ -319,46 +327,90 @@ export class AudioEngine extends EventTarget {
 
     const ctx = await this.ensureContext();
     const onProgress = options.onProgress || (() => {});
-    const decoded = [];
+    const title = options.title || `${entries.length} Online-Stems`;
+    const cacheKey = buildSongCacheKey(
+      options.bandSongId || options.manifestUrl || 'urls',
+      entries.map((e) => e.url)
+    );
 
-    for (let i = 0; i < entries.length; i += 1) {
-      const entry = entries[i];
-      const fallbackName = this._nameFromUrl(entry.url, i);
-      const displayName = (entry.name || '').trim() || fallbackName;
-      onProgress({ current: i + 1, total: entries.length, label: displayName });
+    const ramHit = decodedSongCache.get(cacheKey);
+    if (ramHit) {
+      onProgress({
+        current: entries.length,
+        total: entries.length,
+        label: 'Sofort aus Zwischenspeicher'
+      });
+      return this.loadTracks(ramHit.tracks, {
+        title,
+        manifestUrl: options.manifestUrl || null,
+        bandSongId: options.bandSongId || null,
+        defaultMarkers: options.defaultMarkers || null,
+        defaultClickCues: options.defaultClickCues || null,
+        defaultBpm: typeof options.defaultBpm === 'number' ? options.defaultBpm : null,
+        bandPresets: Array.isArray(options.bandPresets) ? options.bandPresets : [],
+        cacheSource: 'memory'
+      });
+    }
 
-      let response;
-      try {
-        response = await fetch(entry.url, { mode: 'cors' });
-      } catch {
-        throw new Error(
-          `Netzwerk- oder CORS-Fehler beim Laden von „${displayName}“ (${entry.url}). ` +
-            'Stelle sicher, dass der Server Access-Control-Allow-Origin sendet (siehe CORS-Hinweis).'
-        );
-      }
+    let completed = 0;
+    let diskHits = 0;
+    let totalBytes = 0;
+    onProgress({ current: 0, total: entries.length, label: 'Starte paralleles Laden…' });
 
-      if (!response.ok) {
-        throw new Error(
-          `HTTP-Fehler ${response.status} (${response.statusText || 'Fehler'}) beim Laden von „${displayName}“.`
-        );
-      }
+    const decoded = await runWithConcurrency(
+      entries,
+      getRecommendedConcurrency(),
+      async (entry, idx) => {
+        const fallbackName = this._nameFromUrl(entry.url, idx);
+        const displayName = (entry.name || '').trim() || fallbackName;
 
-      const arrayBuffer = await response.arrayBuffer();
-      try {
-        const buffer = await ctx.decodeAudioData(arrayBuffer);
-        decoded.push({
+        const { arrayBuffer, fromCache, bytes } = await fetchStemArrayBuffer(entry.url, {
+          songId: options.bandSongId || null,
+          displayName
+        });
+
+        let buffer;
+        try {
+          buffer = await ctx.decodeAudioData(arrayBuffer);
+        } catch {
+          throw new Error(
+            `Audio-Datei „${displayName}“ konnte nicht dekodiert werden (Format prüfen oder defekte Datei).`
+          );
+        }
+
+        completed += 1;
+        totalBytes += bytes;
+        if (fromCache) diskHits += 1;
+        onProgress({
+          current: completed,
+          total: entries.length,
+          label: fromCache ? `Lokal: ${displayName}` : displayName
+        });
+
+        return {
           name: displayName,
           buffer,
           click: typeof entry.click === 'boolean' ? entry.click : undefined
-        });
-      } catch {
-        throw new Error(
-          `Audio-Datei „${displayName}“ konnte nicht dekodiert werden (Format prüfen oder defekte Datei).`
-        );
+        };
       }
+    );
+
+    decodedSongCache.set(cacheKey, {
+      songId: options.bandSongId || null,
+      tracks: decoded
+    });
+
+    if (options.bandSongId) {
+      await recordSongCached(
+        options.bandSongId,
+        entries.map((e) => e.url),
+        totalBytes
+      );
     }
 
-    const title = options.title || `${decoded.length} Online-Stems`;
+    const cacheSource =
+      diskHits === entries.length ? 'disk' : diskHits > 0 ? 'partial' : 'network';
+
     return this.loadTracks(decoded, {
       title,
       manifestUrl: options.manifestUrl || null,
@@ -366,7 +418,8 @@ export class AudioEngine extends EventTarget {
       defaultMarkers: options.defaultMarkers || null,
       defaultClickCues: options.defaultClickCues || null,
       defaultBpm: typeof options.defaultBpm === 'number' ? options.defaultBpm : null,
-      bandPresets: Array.isArray(options.bandPresets) ? options.bandPresets : []
+      bandPresets: Array.isArray(options.bandPresets) ? options.bandPresets : [],
+      cacheSource
     });
   }
 
@@ -524,11 +577,12 @@ export class AudioEngine extends EventTarget {
       this.detectBpm({ persist: false, silent: true });
     }
 
+    const cacheSource = meta.cacheSource || 'network';
     this._applyRoutingAndGains(true);
     this._syncPausedClickAutoGain();
-    this.dispatchEvent(new CustomEvent('tracksloaded', { detail: { restoredMix } }));
+    this.dispatchEvent(new CustomEvent('tracksloaded', { detail: { restoredMix, cacheSource } }));
     this.dispatchEvent(new CustomEvent('statechange'));
-    return { restoredMix };
+    return { restoredMix, cacheSource };
   }
 
   _applySavedMix(saved) {

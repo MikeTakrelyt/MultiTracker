@@ -18,7 +18,18 @@ import {
   ref,
   uploadBytesResumable
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-storage.js';
-import { stemNameFromUrl } from './audio-engine.js?v=20261204a';
+import {
+  buildSongCacheKey,
+  decodedSongCache,
+  evictSongCache,
+  getCachedStorageBuffer,
+  getRecommendedConcurrency,
+  putCachedStorageBuffer,
+  recordSongCached,
+  runWithConcurrency,
+  storagePathToCacheUrl
+} from './audio-cache.js?v=20261204b';
+import { stemNameFromUrl } from './audio-engine.js?v=20261204b';
 import {
   COLLECTIONS,
   R2_PUBLIC_BASE_URL,
@@ -542,6 +553,7 @@ export class LibraryService {
       }
     }
     await deleteDoc(doc(db, sourceCol, song.id));
+    void evictSongCache(song.id);
   }
 
   /**
@@ -682,37 +694,100 @@ export class LibraryService {
     }
 
     const ctx = await engine.ensureContext();
-    const decoded = [];
+    const cacheKey = buildSongCacheKey(
+      song.id,
+      song.stems.map((s) => s.storagePath || s.name)
+    );
+    const ramHit = decodedSongCache.get(cacheKey);
+    if (ramHit) {
+      onProgress({
+        current: song.stems.length,
+        total: song.stems.length,
+        label: 'Sofort aus Zwischenspeicher'
+      });
+      return engine.loadTracks(ramHit.tracks, {
+        title: song.title,
+        manifestUrl: null,
+        bandSongId: song.id,
+        defaultMarkers,
+        defaultClickCues,
+        defaultBpm,
+        bandPresets,
+        cacheSource: 'memory'
+      });
+    }
 
-    for (let i = 0; i < song.stems.length; i += 1) {
-      const stem = song.stems[i];
-      const label = stem.name || `Spur ${i + 1}`;
-      onProgress({ current: i + 1, total: song.stems.length, label });
+    let completed = 0;
+    let diskHits = 0;
+    let totalBytes = 0;
+    onProgress({ current: 0, total: song.stems.length, label: 'Starte paralleles Laden…' });
 
-      let blob;
-      try {
-        blob = await getBlob(ref(storage, stem.storagePath));
-      } catch (err) {
-        if (err?.code === 'storage/unauthorized') {
-          throw new Error('Zugriff verweigert: Dein Konto ist nicht für diese Stems freigegeben.');
+    const decoded = await runWithConcurrency(
+      song.stems,
+      getRecommendedConcurrency(),
+      async (stem, i) => {
+        const label = stem.name || `Spur ${i + 1}`;
+        let arrayBuffer;
+        let fromCache = false;
+        let bytes = 0;
+
+        const diskHit = await getCachedStorageBuffer(stem.storagePath);
+        if (diskHit) {
+          arrayBuffer = diskHit.arrayBuffer;
+          bytes = diskHit.bytes;
+          fromCache = true;
+        } else {
+          let blob;
+          try {
+            blob = await getBlob(ref(storage, stem.storagePath));
+          } catch (err) {
+            if (err?.code === 'storage/unauthorized') {
+              throw new Error('Zugriff verweigert: Dein Konto ist nicht für diese Stems freigegeben.');
+            }
+            throw new Error(
+              `Stem „${label}“ konnte nicht aus Firebase Storage geladen werden (CORS oder Netzwerk prüfen).`
+            );
+          }
+          arrayBuffer = await blob.arrayBuffer();
+          bytes = arrayBuffer.byteLength;
+          await putCachedStorageBuffer(stem.storagePath, arrayBuffer, blob.type || 'application/octet-stream');
         }
-        throw new Error(
-          `Stem „${label}“ konnte nicht aus Firebase Storage geladen werden (CORS oder Netzwerk prüfen).`
-        );
-      }
 
-      try {
-        const arrayBuffer = await blob.arrayBuffer();
-        const buffer = await ctx.decodeAudioData(arrayBuffer);
-        decoded.push({
+        let buffer;
+        try {
+          buffer = await ctx.decodeAudioData(arrayBuffer);
+        } catch {
+          throw new Error(`Stem „${label}“ konnte nicht dekodiert werden.`);
+        }
+
+        completed += 1;
+        totalBytes += bytes;
+        if (fromCache) diskHits += 1;
+        onProgress({
+          current: completed,
+          total: song.stems.length,
+          label: fromCache ? `Lokal: ${label}` : label
+        });
+
+        return {
           name: label,
           buffer,
           click: typeof stem.click === 'boolean' ? stem.click : undefined
-        });
-      } catch {
-        throw new Error(`Stem „${label}“ konnte nicht dekodiert werden.`);
+        };
       }
+    );
+
+    decodedSongCache.set(cacheKey, { songId: song.id, tracks: decoded });
+    if (song.id) {
+      await recordSongCached(
+        song.id,
+        song.stems.map((s) => storagePathToCacheUrl(s.storagePath)),
+        totalBytes
+      );
     }
+
+    const cacheSource =
+      diskHits === song.stems.length ? 'disk' : diskHits > 0 ? 'partial' : 'network';
 
     return engine.loadTracks(decoded, {
       title: song.title,
@@ -721,7 +796,8 @@ export class LibraryService {
       defaultMarkers,
       defaultClickCues,
       defaultBpm,
-      bandPresets
+      bandPresets,
+      cacheSource
     });
   }
 }

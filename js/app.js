@@ -1,7 +1,14 @@
-import { AudioEngine } from './audio-engine.js?v=20261204a';
+import {
+  clearAllAudioCaches,
+  decodedSongCache,
+  getDiskCacheStats,
+  isSongCached,
+  syncDiskCacheIndex
+} from './audio-cache.js?v=20261204b';
+import { AudioEngine } from './audio-engine.js?v=20261204b';
 import { AuthService } from './auth.js?v=20261204a';
 import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261204a';
-import { LibraryService } from './library.js?v=20261204a';
+import { LibraryService } from './library.js?v=20261204b';
 import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261203c';
 import { UIController } from './ui.js?v=20261204a';
 import { WaveformView } from './waveform.js?v=20261203e';
@@ -45,6 +52,7 @@ const userDisplayLabel = document.getElementById('user-display-label');
 const userAdminPill = document.getElementById('user-admin-pill');
 const btnOpenAdmin = document.getElementById('btn-open-admin');
 const btnLibraryAddSong = document.getElementById('btn-library-add-song');
+const btnClearAudioCache = document.getElementById('btn-clear-audio-cache');
 const privateLibraryCard = document.getElementById('private-library-card');
 const btnPrivateAddSong = document.getElementById('btn-private-add-song');
 
@@ -435,6 +443,8 @@ btnResendVerify.addEventListener('click', async () => {
 
 async function performLogout() {
   clearFirestoreListeners();
+  decodedSongCache.clear();
+  updateCacheControlUi();
   await teardownSessionAudio();
   clearManifestQueryParam();
   await authService.logout();
@@ -446,6 +456,40 @@ document.getElementById('btn-pending-logout').addEventListener('click', performL
 // --- Band & Private Song Library Rendering ---
 const bandSongsList = document.getElementById('band-songs-list');
 const privateSongsList = document.getElementById('private-songs-list');
+let lastBandSongs = [];
+let lastPrivateSongs = [];
+
+function updateCacheControlUi() {
+  if (!btnClearAudioCache) return;
+  const { songCount, totalBytes } = getDiskCacheStats();
+  const hasAny = songCount > 0 || decodedSongCache.size > 0;
+  btnClearAudioCache.hidden = !hasAny;
+  if (!hasAny) return;
+  const mb = totalBytes > 0 ? Math.max(1, Math.round(totalBytes / (1024 * 1024))) : 0;
+  btnClearAudioCache.textContent = mb > 0 ? `Cache leeren (${mb} MB)` : 'Cache leeren';
+}
+
+function rerenderSongLists() {
+  if (lastBandSongs.length) renderBandSongs(lastBandSongs);
+  if (lastPrivateSongs.length && currentAuth.isAdmin) renderPrivateSongs(lastPrivateSongs);
+}
+
+btnClearAudioCache.addEventListener('click', async () => {
+  btnClearAudioCache.disabled = true;
+  try {
+    await clearAllAudioCaches();
+    updateCacheControlUi();
+    rerenderSongLists();
+    ui.showToast('Lokaler Audio-Cache geleert');
+  } finally {
+    btnClearAudioCache.disabled = false;
+  }
+});
+
+void syncDiskCacheIndex().then(() => {
+  updateCacheControlUi();
+  rerenderSongLists();
+});
 
 function renderSongList(containerEl, songs, { errorText = '', emptyText, isPrivateList = false }) {
   containerEl.innerHTML = '';
@@ -473,9 +517,21 @@ function renderSongList(containerEl, songs, { errorText = '', emptyText, isPriva
     const meta = document.createElement('div');
     meta.className = 'song-item-meta';
 
+    const titleRow = document.createElement('div');
+    titleRow.className = 'song-item-title-row';
+
     const titleEl = document.createElement('span');
     titleEl.className = 'song-item-title';
     titleEl.textContent = song.title || 'Unbenannter Song';
+    titleRow.appendChild(titleEl);
+
+    if (isSongCached(song.id)) {
+      const badgeEl = document.createElement('span');
+      badgeEl.className = 'song-cached-badge';
+      badgeEl.title = 'Lokal im Browser gespeichert – startet besonders schnell';
+      badgeEl.textContent = '⚡ Lokal';
+      titleRow.appendChild(badgeEl);
+    }
 
     const subEl = document.createElement('div');
     subEl.className = 'song-item-sub';
@@ -486,7 +542,7 @@ function renderSongList(containerEl, songs, { errorText = '', emptyText, isPriva
     if (song.notes) parts.push(song.notes);
     subEl.textContent = parts.join(' • ');
 
-    meta.append(titleEl, subEl);
+    meta.append(titleRow, subEl);
 
     const actions = document.createElement('div');
     actions.className = 'song-item-actions';
@@ -551,6 +607,9 @@ function renderSongList(containerEl, songs, { errorText = '', emptyText, isPriva
 }
 
 function renderBandSongs(songs, errorText = '') {
+  if (!errorText) {
+    lastBandSongs = Array.isArray(songs) ? songs : [];
+  }
   renderSongList(bandSongsList, songs, {
     errorText,
     emptyText: currentAuth.isAdmin
@@ -558,14 +617,19 @@ function renderBandSongs(songs, errorText = '') {
       : 'Noch keine Band-Songs vom Admin bereitgestellt.',
     isPrivateList: false
   });
+  updateCacheControlUi();
 }
 
 function renderPrivateSongs(songs, errorText = '') {
+  if (!errorText) {
+    lastPrivateSongs = Array.isArray(songs) ? songs : [];
+  }
   renderSongList(privateSongsList, songs, {
     errorText,
     emptyText: 'Noch keine privaten Backing Tracks gespeichert.',
     isPrivateList: true
   });
+  updateCacheControlUi();
 }
 
 async function loadBandSong(song) {
@@ -1008,8 +1072,25 @@ adminSongForm.addEventListener('submit', async (e) => {
 engine.addEventListener('tracksloaded', (e) => {
   ui.renderLoadedSong();
   subscribePrivatePresetsForSong();
+  updateCacheControlUi();
+  rerenderSongLists();
   recordMemberActivity('song_open', { songTitle: engine.songTitle || '' });
-  if (e.detail?.restoredMix) {
+
+  const cacheSource = e.detail?.cacheSource;
+  const restored = Boolean(e.detail?.restoredMix);
+  if (cacheSource === 'memory') {
+    ui.showToast(
+      restored
+        ? '⚡ Sofort aus Zwischenspeicher geladen (Mix wiederhergestellt)'
+        : '⚡ Sofort aus dem Zwischenspeicher geladen'
+    );
+  } else if (cacheSource === 'disk') {
+    ui.showToast(
+      restored
+        ? '⚡ Lokal aus Browser-Cache geladen (Mix wiederhergestellt)'
+        : '⚡ Lokal aus Browser-Cache geladen'
+    );
+  } else if (restored) {
     ui.showToast('Gespeicherter Mix wiederhergestellt');
   }
 });

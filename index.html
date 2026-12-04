@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#0b0e14">
   <title>MultiTracker – Web Audio Stem Player</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e14'/%3E%3Crect x='12' y='18' width='8' height='28' rx='3' fill='%2338bdf8'/%3E%3Crect x='28' y='10' width='8' height='44' rx='3' fill='%2322c55e'/%3E%3Crect x='44' y='24' width='8' height='22' rx='3' fill='%23f59e0b'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./css/styles.css?v=20261204a">
-  <script type="module" src="./js/app.js?v=20261204a"></script>
+  <link rel="stylesheet" href="./css/styles.css?v=20261204b">
+  <script type="module" src="./js/app.js?v=20261204b"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -221,9 +221,20 @@
                 <h2>Band-Songbibliothek</h2>
                 <p class="library-sub">Songs &amp; Backing Tracks für freigeschaltete Bandmitglieder</p>
               </div>
-              <button type="button" id="btn-library-add-song" class="btn btn-accent btn-sm" hidden>
-                + Song hinzufügen
-              </button>
+              <div class="library-header-actions">
+                <button
+                  type="button"
+                  id="btn-clear-audio-cache"
+                  class="btn btn-ghost btn-sm"
+                  hidden
+                  title="Lokal im Browser gespeicherte Audio-Stems löschen"
+                >
+                  Cache leeren
+                </button>
+                <button type="button" id="btn-library-add-song" class="btn btn-accent btn-sm" hidden>
+                  + Song hinzufügen
+                </button>
+              </div>
             </div>
             <div id="band-songs-list" class="band-songs-list">
               <p class="library-empty">Lade Songbibliothek…</p>
