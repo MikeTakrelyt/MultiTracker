@@ -28,17 +28,17 @@ import {
   recordSongCached,
   runWithConcurrency,
   storagePathToCacheUrl
-} from './audio-cache.js?v=20261204b';
-import { stemNameFromUrl } from './audio-engine.js?v=20261204b';
+} from './audio-cache.js?v=20261204c';
+import { stemNameFromUrl } from './audio-engine.js?v=20261204c';
 import {
   COLLECTIONS,
-  R2_PUBLIC_BASE_URL,
   STORAGE_ROOT,
   auth,
   db,
+  extractR2StemLocation,
   getR2UploadWorkerUrl,
   storage
-} from './firebase-config.js?v=20261204a';
+} from './firebase-config.js?v=20261204c';
 
 const CLICK_NAME_REGEX = /click|klick|metronom|cue|count/i;
 const ACTIVITY_TYPES = new Set(['app_open', 'song_open', 'song_play', 'preset_save']);
@@ -535,20 +535,16 @@ export class LibraryService {
       );
     } else if (song.storageType === 'external' && Array.isArray(song.stems) && song.stems[0]?.url) {
       const workerUrl = getR2UploadWorkerUrl();
-      const firstUrl = String(song.stems[0].url);
-      const basePrefix = `${R2_PUBLIC_BASE_URL.replace(/\/+$/, '')}/`;
-      if (workerUrl && firstUrl.startsWith(basePrefix) && auth.currentUser) {
-        const folder = firstUrl.slice(basePrefix.length).split('/')[0];
-        if (/^[a-z0-9]{6}-[A-Za-z0-9]{1,7}$/.test(folder)) {
-          try {
-            const idToken = await auth.currentUser.getIdToken();
-            await fetch(`${workerUrl}/folder?folder=${encodeURIComponent(folder)}`, {
-              method: 'DELETE',
-              headers: { Authorization: `Bearer ${idToken}` }
-            });
-          } catch {
-            // Best-effort R2 cleanup; Firestore song document still gets deleted below.
-          }
+      const loc = extractR2StemLocation(song.stems[0].url);
+      if (workerUrl && loc?.folder && auth.currentUser) {
+        try {
+          const idToken = await auth.currentUser.getIdToken();
+          await fetch(`${workerUrl}/folder?folder=${encodeURIComponent(loc.folder)}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${idToken}` }
+          });
+        } catch {
+          // Best-effort R2 cleanup; Firestore song document still gets deleted below.
         }
       }
     }

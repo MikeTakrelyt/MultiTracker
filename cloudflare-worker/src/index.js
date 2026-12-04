@@ -2,9 +2,19 @@ const JWKS_URL =
   'https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com';
 const FOLDER_REGEX = /^[a-z0-9]{6}-[A-Za-z0-9]{1,7}$/;
 const MAX_UPLOAD_BYTES = 95 * 1024 * 1024;
+const PROFILE_CACHE_TTL_MS = 15_000;
+const PROFILE_CACHE_MAX = 200;
 
 let cachedJwks = null;
 let cachedJwksExpiry = 0;
+const memberProfileCache = new Map();
+const inFlightMemberLookups = new Map();
+
+function httpError(status, message) {
+  const err = new Error(message);
+  err.status = status;
+  return err;
+}
 
 /**
  * Generates a folder name with a 6-char random prefix and the first 7 alphanumeric
@@ -84,45 +94,52 @@ async function getFirebaseJwks() {
   return cachedJwks;
 }
 
-async function verifyFirebaseAdmin(request, env) {
+async function verifyFirebaseToken(request, env) {
   const authHeader = request.headers.get('Authorization') || '';
   const match = authHeader.match(/^Bearer\s+(.+)$/i);
   if (!match) {
-    throw new Error('Fehlendes Authorization-Bearer-Token.');
+    throw httpError(401, 'Fehlendes Authorization-Bearer-Token.');
   }
 
-  const parts = match[1].split('.');
+  const token = match[1].trim();
+  const parts = token.split('.');
   if (parts.length !== 3) {
-    throw new Error('Ungültiges JWT-Format.');
+    throw httpError(401, 'Ungültiges JWT-Format.');
   }
 
   const [headerB64, payloadB64, sigB64] = parts;
-  const header = decodeJwtPart(headerB64);
-  const payload = decodeJwtPart(payloadB64);
+  let header;
+  let payload;
+  try {
+    header = decodeJwtPart(headerB64);
+    payload = decodeJwtPart(payloadB64);
+  } catch {
+    throw httpError(401, 'Token konnte nicht gelesen werden.');
+  }
 
   if (header.alg !== 'RS256' || !header.kid) {
-    throw new Error('Nicht unterstützter Token-Algorithmus.');
+    throw httpError(401, 'Nicht unterstützter Token-Algorithmus.');
   }
 
   const projectId = String(env.FIREBASE_PROJECT_ID || '').trim();
   const nowSec = Math.floor(Date.now() / 1000);
   if (payload.aud !== projectId) {
-    throw new Error('Token-Audience stimmt nicht überein.');
+    throw httpError(401, 'Token-Audience stimmt nicht überein.');
   }
   if (payload.iss !== `https://securetoken.google.com/${projectId}`) {
-    throw new Error('Token-Issuer stimmt nicht überein.');
+    throw httpError(401, 'Token-Issuer stimmt nicht überein.');
   }
   if (!payload.sub || typeof payload.exp !== 'number' || payload.exp <= nowSec) {
-    throw new Error('Token ist abgelaufen.');
+    throw httpError(401, 'Token ist abgelaufen.');
   }
   if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) {
-    throw new Error('Ungültiger Token-Zeitstempel.');
+    throw httpError(401, 'Ungültiger Token-Zeitstempel.');
   }
 
   const jwks = await getFirebaseJwks();
   const jwk = jwks.find((k) => k.kid === header.kid);
   if (!jwk) {
-    throw new Error('Signatur-Schlüssel nicht gefunden.');
+    throw httpError(401, 'Signatur-Schlüssel nicht gefunden.');
   }
 
   const cryptoKey = await crypto.subtle.importKey(
@@ -137,20 +154,91 @@ async function verifyFirebaseAdmin(request, env) {
   const signature = base64UrlToUint8Array(sigB64);
   const valid = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', cryptoKey, signature, signingInput);
   if (!valid) {
-    throw new Error('Ungültige Token-Signatur.');
+    throw httpError(401, 'Ungültige Token-Signatur.');
   }
 
+  return { token, payload };
+}
+
+function isBootstrapAdmin(payload, env) {
   const email = String(payload.email || '').toLowerCase();
   const allowedAdmins = String(env.ADMIN_EMAILS || '')
     .split(',')
     .map((e) => e.trim().toLowerCase())
     .filter(Boolean);
+  return Boolean(payload.email_verified && allowedAdmins.includes(email));
+}
 
-  if (!payload.email_verified || !allowedAdmins.includes(email)) {
-    throw new Error('Nur verifizierte Band-Admins dürfen Stems hochladen oder löschen.');
+async function fetchMemberProfileFromFirestore(token, uid, env) {
+  const now = Date.now();
+  const cached = memberProfileCache.get(uid);
+  if (cached && cached.expiresAt > now) {
+    return cached.profile;
+  }
+  if (cached) {
+    memberProfileCache.delete(uid);
   }
 
-  return payload;
+  if (inFlightMemberLookups.has(uid)) {
+    return inFlightMemberLookups.get(uid);
+  }
+
+  const lookupPromise = (async () => {
+    const projectId = String(env.FIREBASE_PROJECT_ID || '').trim();
+    const docUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/mt_users/${encodeURIComponent(uid)}`;
+    const res = await fetch(docUrl, {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    if (res.status === 404 || res.status === 403) {
+      return null;
+    }
+    if (!res.ok) {
+      throw httpError(502, `Mitglieder-Prüfung fehlgeschlagen (HTTP ${res.status}).`);
+    }
+    const data = await res.json();
+    const status = String(data?.fields?.status?.stringValue || '');
+    const role = String(data?.fields?.role?.stringValue || 'member');
+    const profile = { uid, status, role };
+
+    if (status === 'approved') {
+      if (memberProfileCache.size >= PROFILE_CACHE_MAX) {
+        const oldestKey = memberProfileCache.keys().next().value;
+        if (oldestKey !== undefined) memberProfileCache.delete(oldestKey);
+      }
+      memberProfileCache.set(uid, {
+        profile,
+        expiresAt: Date.now() + PROFILE_CACHE_TTL_MS
+      });
+    }
+    return profile;
+  })().finally(() => {
+    inFlightMemberLookups.delete(uid);
+  });
+
+  inFlightMemberLookups.set(uid, lookupPromise);
+  return lookupPromise;
+}
+
+async function verifyApprovedMember(token, payload, env) {
+  if (isBootstrapAdmin(payload, env)) {
+    return { uid: payload.sub, status: 'approved', role: 'admin' };
+  }
+  const profile = await fetchMemberProfileFromFirestore(token, payload.sub, env);
+  if (profile?.status !== 'approved') {
+    throw httpError(403, 'Dein Konto ist nicht für Band-Stems freigeschaltet.');
+  }
+  return profile;
+}
+
+async function verifyAdmin(token, payload, env) {
+  if (isBootstrapAdmin(payload, env)) {
+    return { uid: payload.sub, status: 'approved', role: 'admin' };
+  }
+  const profile = await fetchMemberProfileFromFirestore(token, payload.sub, env);
+  if (profile?.status !== 'approved' || profile?.role !== 'admin') {
+    throw httpError(403, 'Nur verifizierte Band-Admins dürfen Stems hochladen oder löschen.');
+  }
+  return profile;
 }
 
 function corsHeaders(request, env) {
@@ -168,10 +256,11 @@ function corsHeaders(request, env) {
 
   return {
     'Access-Control-Allow-Origin': allowOrigin,
-    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, HEAD, POST, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+    'Access-Control-Expose-Headers': 'Content-Length, Content-Type, ETag',
     'Access-Control-Max-Age': '86400',
-    Vary: 'Origin'
+    Vary: 'Origin, Authorization'
   };
 }
 
@@ -185,6 +274,30 @@ function jsonResponse(body, status, request, env) {
   });
 }
 
+function parseStemKeyFromPath(path) {
+  const rawSubpath = path.slice('/stem/'.length);
+  const slashIdx = rawSubpath.indexOf('/');
+  if (slashIdx === -1) return null;
+
+  const folder = rawSubpath.slice(0, slashIdx);
+  const rawFile = rawSubpath.slice(slashIdx + 1);
+  if (!FOLDER_REGEX.test(folder) || !rawFile || rawFile.includes('/')) {
+    return null;
+  }
+
+  let filename;
+  try {
+    filename = decodeURIComponent(rawFile);
+  } catch {
+    return null;
+  }
+
+  if (!filename || filename.includes('/') || filename.includes('\\') || filename.includes('..') || filename.length > 160) {
+    return null;
+  }
+  return `${folder}/${filename}`;
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === 'OPTIONS') {
@@ -194,14 +307,58 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
 
-    if (request.method === 'GET' && path === '/health') {
-      return jsonResponse({ ok: true, service: 'multitracker-r2-uploader' }, 200, request, env);
+    if ((request.method === 'GET' || request.method === 'HEAD') && path === '/health') {
+      return jsonResponse({ ok: true, service: 'multitracker-r2-uploader', privateStems: true }, 200, request, env);
+    }
+
+    let token;
+    let payload;
+    try {
+      ({ token, payload } = await verifyFirebaseToken(request, env));
+    } catch (err) {
+      return jsonResponse({ error: err.message || 'Nicht autorisiert.' }, err.status || 401, request, env);
+    }
+
+    if ((request.method === 'GET' || request.method === 'HEAD') && path.startsWith('/stem/')) {
+      try {
+        await verifyApprovedMember(token, payload, env);
+      } catch (err) {
+        return jsonResponse({ error: err.message || 'Zugriff verweigert.' }, err.status || 403, request, env);
+      }
+
+      const key = parseStemKeyFromPath(path);
+      if (!key) {
+        return jsonResponse({ error: 'Ungültiger Stem-Pfad.' }, 400, request, env);
+      }
+
+      const obj = request.method === 'HEAD'
+        ? await env.STEMS_BUCKET.head(key)
+        : await env.STEMS_BUCKET.get(key);
+
+      if (!obj) {
+        return jsonResponse({ error: 'Stem nicht gefunden.' }, 404, request, env);
+      }
+
+      const headers = new Headers(corsHeaders(request, env));
+      headers.set('Content-Type', obj.httpMetadata?.contentType || 'application/octet-stream');
+      if (typeof obj.size === 'number') {
+        headers.set('Content-Length', String(obj.size));
+      }
+      if (obj.httpEtag) {
+        headers.set('ETag', obj.httpEtag);
+      }
+      headers.set('Cache-Control', 'private, max-age=31536000, immutable');
+
+      return new Response(request.method === 'HEAD' ? null : obj.body, {
+        status: 200,
+        headers
+      });
     }
 
     try {
-      await verifyFirebaseAdmin(request, env);
+      await verifyAdmin(token, payload, env);
     } catch (err) {
-      return jsonResponse({ error: err.message || 'Nicht autorisiert.' }, 401, request, env);
+      return jsonResponse({ error: err.message || 'Zugriff verweigert.' }, err.status || 403, request, env);
     }
 
     if (request.method === 'POST' && path === '/folder') {
@@ -236,13 +393,15 @@ export default {
       const contentType = request.headers.get('Content-Type') || 'application/octet-stream';
 
       await env.STEMS_BUCKET.put(key, request.body, {
-        httpMetadata: { contentType }
+        httpMetadata: {
+          contentType,
+          cacheControl: 'private, max-age=31536000, immutable'
+        }
       });
 
-      const baseUrl = String(env.R2_PUBLIC_BASE_URL || '').replace(/\/+$/, '');
-      const publicUrl = `${baseUrl}/${folder}/${encodeURIComponent(filename)}`;
+      const stemUrl = `${url.origin}/stem/${folder}/${encodeURIComponent(filename)}`;
 
-      return jsonResponse({ key, folder, filename, url: publicUrl }, 200, request, env);
+      return jsonResponse({ key, folder, filename, url: stemUrl }, 200, request, env);
     }
 
     if (request.method === 'DELETE' && path === '/folder') {

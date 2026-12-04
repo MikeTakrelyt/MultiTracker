@@ -225,19 +225,21 @@ export function storagePathToCacheUrl(storagePath) {
 }
 
 /**
- * Fetches an external stem URL via browser Cache API first, caching successful responses on miss.
+ * Fetches an external (or protected Worker) stem URL via browser Cache API first, caching successful responses on miss.
  * @param {string} url
- * @param {{ songId?: string|null, displayName?: string }} [options]
+ * @param {{ songId?: string|null, displayName?: string, cacheUrl?: string, getAuthToken?: ((forceRefresh?: boolean) => Promise<string|null|undefined>)|null }} [options]
  * @returns {Promise<{ arrayBuffer: ArrayBuffer, fromCache: boolean, bytes: number }>}
  */
 export async function fetchStemArrayBuffer(url, options = {}) {
   const displayName = options.displayName || url;
+  const cacheKeyUrl = options.cacheUrl || url;
+  const getAuthToken = typeof options.getAuthToken === 'function' ? options.getAuthToken : null;
   let cache = null;
 
   if (supportsCacheApi()) {
     try {
       cache = await window.caches.open(STEM_CACHE_NAME);
-      const hit = await cache.match(url);
+      const hit = await cache.match(cacheKeyUrl, { ignoreVary: true });
       if (hit && hit.ok) {
         const arrayBuffer = await hit.arrayBuffer();
         if (options.songId) {
@@ -250,13 +252,39 @@ export async function fetchStemArrayBuffer(url, options = {}) {
     }
   }
 
+  const doFetch = async (forceRefreshToken = false) => {
+    const headers = {};
+    if (getAuthToken) {
+      const token = await getAuthToken(forceRefreshToken);
+      if (!token) {
+        throw new Error(`Nicht angemeldet: Konnte „${displayName}“ nicht authentifiziert laden.`);
+      }
+      headers.Authorization = `Bearer ${token}`;
+    }
+    return fetch(url, { mode: 'cors', headers });
+  };
+
   let response;
   try {
-    response = await fetch(url, { mode: 'cors' });
-  } catch {
+    response = await doFetch(false);
+    if (response.status === 401 && getAuthToken) {
+      response = await doFetch(true);
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Nicht angemeldet:')) {
+      throw err;
+    }
     throw new Error(
       `Netzwerk- oder CORS-Fehler beim Laden von „${displayName}“ (${url}). ` +
         'Stelle sicher, dass der Server Access-Control-Allow-Origin sendet (siehe CORS-Hinweis).'
+    );
+  }
+
+  if (response.status === 401 || response.status === 403) {
+    throw new Error(
+      response.status === 403
+        ? `Zugriff verweigert: Dein Konto ist nicht für Band-Stems freigeschaltet („${displayName}“).`
+        : `Anmeldung abgelaufen oder ungültig beim Laden von „${displayName}“. Bitte neu anmelden.`
     );
   }
 
@@ -266,12 +294,16 @@ export async function fetchStemArrayBuffer(url, options = {}) {
     );
   }
 
-  const cloneForCache = cache ? response.clone() : null;
+  const contentType = response.headers.get('Content-Type') || 'application/octet-stream';
   const arrayBuffer = await response.arrayBuffer();
 
-  if (cache && cloneForCache) {
+  if (cache) {
     try {
-      await cache.put(url, cloneForCache);
+      const cachedResp = new Response(arrayBuffer, {
+        status: 200,
+        headers: { 'Content-Type': contentType }
+      });
+      await cache.put(cacheKeyUrl, cachedResp);
     } catch {
       // Ignore Cache API quota errors cleanly.
     }

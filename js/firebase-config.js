@@ -14,9 +14,9 @@ export const COLLECTIONS = {
 
 export const STORAGE_ROOT = 'mt_songs';
 
-export const R2_PUBLIC_BASE_URL = 'https://pub-8b4b77ed104e49d394115540eded45a9.r2.dev';
 export const R2_UPLOAD_WORKER_URL = 'https://multitracker-r2-uploader.devmultitracker.workers.dev';
 const R2_WORKER_STORAGE_KEY = 'multitracker:r2-worker-url';
+const R2_FOLDER_REGEX = /^[a-z0-9]{6}-[A-Za-z0-9]{1,7}$/;
 
 export function getR2UploadWorkerUrl() {
   const hardcoded = String(R2_UPLOAD_WORKER_URL || '').trim().replace(/\/+$/, '');
@@ -42,6 +42,90 @@ export function setR2UploadWorkerUrl(url) {
     // Ignore storage errors.
   }
   return clean;
+}
+
+/**
+ * Extracts `{ folder, filename, key }` from either a protected Worker `/stem/<folder>/<file>` URL
+ * or a legacy `*.r2.dev/<folder>/<file>` URL. Returns `null` for unrelated external URLs.
+ * @param {string} rawUrl
+ * @returns {{ folder: string, filename: string, key: string }|null}
+ */
+export function extractR2StemLocation(rawUrl) {
+  if (!rawUrl) return null;
+  let u;
+  try {
+    u = new URL(String(rawUrl).trim());
+  } catch {
+    return null;
+  }
+
+  const segments = u.pathname.split('/').filter(Boolean);
+  let folder = '';
+  let rawFile = '';
+
+  const workerBase = getR2UploadWorkerUrl();
+  if (workerBase) {
+    try {
+      const workerOrigin = new URL(workerBase).origin;
+      if (u.origin === workerOrigin && segments[0] === 'stem' && segments.length === 3) {
+        [, folder, rawFile] = segments;
+      }
+    } catch {
+      // Ignore malformed worker URL.
+    }
+  }
+
+  if (!folder && u.hostname.endsWith('.r2.dev') && segments.length === 2) {
+    [folder, rawFile] = segments;
+  }
+
+  if (!R2_FOLDER_REGEX.test(folder) || !rawFile) return null;
+
+  let filename;
+  try {
+    filename = decodeURIComponent(rawFile);
+  } catch {
+    return null;
+  }
+
+  if (
+    !filename ||
+    filename.includes('/') ||
+    filename.includes('\\') ||
+    filename.includes('..') ||
+    filename.length > 160
+  ) {
+    return null;
+  }
+
+  return { folder, filename, key: `${folder}/${filename}` };
+}
+
+/**
+ * Maps an R2 stem URL (legacy `*.r2.dev` or new Worker URL) to the authenticated Worker `/stem/...` endpoint.
+ * Non-R2 external URLs pass through unchanged with `requiresAuth: false`.
+ * @param {string} rawUrl
+ */
+export function resolveProtectedStemUrl(rawUrl) {
+  const loc = extractR2StemLocation(rawUrl);
+  const workerUrl = getR2UploadWorkerUrl();
+  if (loc && workerUrl) {
+    const protectedUrl = `${workerUrl}/stem/${loc.folder}/${encodeURIComponent(loc.filename)}`;
+    return {
+      fetchUrl: protectedUrl,
+      cacheUrl: protectedUrl,
+      requiresAuth: true,
+      folder: loc.folder,
+      key: loc.key
+    };
+  }
+  return {
+    fetchUrl: rawUrl,
+    cacheUrl: rawUrl,
+    requiresAuth: false,
+    folder: null,
+    key: null
+  };
 }
 
 export const firebaseConfig = {

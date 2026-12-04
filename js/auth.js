@@ -17,7 +17,7 @@ import {
   setDoc,
   updateDoc
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js';
-import { ADMIN_EMAIL, COLLECTIONS, auth, db } from './firebase-config.js?v=20261204a';
+import { ADMIN_EMAIL, COLLECTIONS, auth, db } from './firebase-config.js?v=20261204c';
 
 export function mapAuthError(err) {
   const code = err?.code || '';

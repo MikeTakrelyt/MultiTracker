@@ -4,11 +4,11 @@ import {
   getDiskCacheStats,
   isSongCached,
   syncDiskCacheIndex
-} from './audio-cache.js?v=20261204b';
-import { AudioEngine } from './audio-engine.js?v=20261204b';
-import { AuthService } from './auth.js?v=20261204a';
-import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261204a';
-import { LibraryService } from './library.js?v=20261204b';
+} from './audio-cache.js?v=20261204c';
+import { AudioEngine } from './audio-engine.js?v=20261204c';
+import { AuthService } from './auth.js?v=20261204c';
+import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261204c';
+import { LibraryService } from './library.js?v=20261204c';
 import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261203c';
 import { UIController } from './ui.js?v=20261204a';
 import { WaveformView } from './waveform.js?v=20261203e';
@@ -235,6 +235,10 @@ authService.subscribe(async (state) => {
     const emailText = state.user?.email || '';
     if (isRejected) {
       pendingText.textContent = `Dein Konto (${emailText}) wurde vom Band-Admin nicht freigeschaltet.`;
+      void clearAllAudioCaches().then(() => {
+        updateCacheControlUi();
+        rerenderSongLists();
+      });
     } else if (emailText.toLowerCase() === ADMIN_EMAIL && !state.user?.emailVerified) {
       pendingText.innerHTML =
         `Dein Admin-Konto (<strong>${escapeHtml(emailText)}</strong>) ist angemeldet. ` +

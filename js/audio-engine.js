@@ -5,8 +5,9 @@ import {
   getRecommendedConcurrency,
   recordSongCached,
   runWithConcurrency
-} from './audio-cache.js?v=20261204b';
+} from './audio-cache.js?v=20261204c';
 import { detectBpmFromTracks, roundBpm } from './bpm-detector.js?v=20261203c';
+import { auth, resolveProtectedStemUrl } from './firebase-config.js?v=20261204c';
 import { computeSongId, loadMix, saveMix } from './storage.js?v=20261203c';
 import {
   DEFAULT_UREI_CONFIG,
@@ -328,9 +329,14 @@ export class AudioEngine extends EventTarget {
     const ctx = await this.ensureContext();
     const onProgress = options.onProgress || (() => {});
     const title = options.title || `${entries.length} Online-Stems`;
+    const resolvedEntries = entries.map((entry, idx) => ({
+      entry,
+      idx,
+      target: resolveProtectedStemUrl(entry.url)
+    }));
     const cacheKey = buildSongCacheKey(
       options.bandSongId || options.manifestUrl || 'urls',
-      entries.map((e) => e.url)
+      resolvedEntries.map((item) => item.target.cacheUrl)
     );
 
     const ramHit = decodedSongCache.get(cacheKey);
@@ -358,15 +364,19 @@ export class AudioEngine extends EventTarget {
     onProgress({ current: 0, total: entries.length, label: 'Starte paralleles Laden…' });
 
     const decoded = await runWithConcurrency(
-      entries,
+      resolvedEntries,
       getRecommendedConcurrency(),
-      async (entry, idx) => {
+      async ({ entry, idx, target }) => {
         const fallbackName = this._nameFromUrl(entry.url, idx);
         const displayName = (entry.name || '').trim() || fallbackName;
 
-        const { arrayBuffer, fromCache, bytes } = await fetchStemArrayBuffer(entry.url, {
+        const { arrayBuffer, fromCache, bytes } = await fetchStemArrayBuffer(target.fetchUrl, {
           songId: options.bandSongId || null,
-          displayName
+          displayName,
+          cacheUrl: target.cacheUrl,
+          getAuthToken: target.requiresAuth
+            ? (forceRefresh) => auth.currentUser?.getIdToken(Boolean(forceRefresh))
+            : null
         });
 
         let buffer;
@@ -403,7 +413,7 @@ export class AudioEngine extends EventTarget {
     if (options.bandSongId) {
       await recordSongCached(
         options.bandSongId,
-        entries.map((e) => e.url),
+        resolvedEntries.map((item) => item.target.cacheUrl),
         totalBytes
       );
     }
