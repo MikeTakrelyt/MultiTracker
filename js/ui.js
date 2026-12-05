@@ -1,3 +1,5 @@
+import { getChordPrompterState, isNoChord, transposeChord } from './chords.js?v=20261205b';
+
 const FIT_MIXER_STORAGE_KEY = 'multitracker:fit-mixer';
 
 export function formatTime(seconds, withTenths = true) {
@@ -64,6 +66,7 @@ export class UIController {
     this.waveform = waveform;
     this.isAdmin = false;
     this.privatePresets = [];
+    this.chordsVisible = true;
     this.openWaveformTrackIds = new Set();
     this.trackRefs = new Map();
     this._rafId = null;
@@ -121,6 +124,25 @@ export class UIController {
       btnMoveClickCueHere: document.getElementById('btn-move-click-cue-here'),
       btnDeleteClickCue: document.getElementById('btn-delete-click-cue'),
       clickCuesChips: document.getElementById('click-cues-chips'),
+
+      chordPrompter: document.getElementById('chord-prompter'),
+      chordCurrentSymbol: document.getElementById('chord-current-symbol'),
+      chordProgressFill: document.getElementById('chord-progress-fill'),
+      chordNext1: document.getElementById('chord-next-1'),
+      chordNext2: document.getElementById('chord-next-2'),
+      btnChordTransReset: document.getElementById('btn-chord-trans-reset'),
+      btnChordEdit: document.getElementById('btn-chord-edit'),
+      btnToggleChords: document.getElementById('btn-toggle-chords'),
+
+      chordStageDialog: document.getElementById('chord-stage-dialog'),
+      stageSongTitle: document.getElementById('stage-song-title'),
+      stageSectionBadge: document.getElementById('stage-section-badge'),
+      stageChordCurrent: document.getElementById('stage-chord-current'),
+      stageChordProgressFill: document.getElementById('stage-chord-progress-fill'),
+      stageChordNext1: document.getElementById('stage-chord-next-1'),
+      stageChordNext2: document.getElementById('stage-chord-next-2'),
+      btnStagePlay: document.getElementById('btn-stage-play'),
+      btnStageTransReset: document.getElementById('btn-stage-trans-reset'),
 
       mixerTracks: document.getElementById('mixer-tracks'),
       masterFader: document.getElementById('master-fader'),
@@ -269,11 +291,17 @@ export class UIController {
     this.els.btnShareLink.hidden = !this.engine.manifestUrl;
 
     this.els.timeDuration.textContent = formatTime(this.engine.duration);
+    this.chordsVisible = true;
     this.openWaveformTrackIds.clear();
     this._buildChannelStrips();
     this.syncAllState();
     this.waveform.setBuffers(this.engine.tracks, this.engine.duration);
     this._startMeterLoop();
+  }
+
+  setChordsVisible(visible) {
+    this.chordsVisible = Boolean(visible);
+    this._syncChordPrompter(this.engine.getCurrentTime());
   }
 
   toggleTrackWaveform(trackId) {
@@ -569,6 +597,99 @@ export class UIController {
     this.els.timeCurrent.textContent = formatTime(pos);
     this.waveform.setProgress(pos);
     this._syncLiveClickAutoIndicators(pos, true);
+    this._syncChordPrompter(pos);
+  }
+
+  _syncChordPrompter(pos) {
+    const hasChords = Array.isArray(this.engine.chords) && this.engine.chords.length > 0;
+    const canAdminEdit = this.isAdmin && Boolean(this.engine.bandSongId);
+
+    if (this.els.btnChordEdit) {
+      this.els.btnChordEdit.hidden = !canAdminEdit;
+    }
+    if (this.els.btnToggleChords) {
+      this.els.btnToggleChords.hidden = !(hasChords || canAdminEdit);
+      this.els.btnToggleChords.setAttribute(
+        'aria-pressed',
+        String(hasChords && this.chordsVisible)
+      );
+    }
+    if (this.els.chordPrompter) {
+      this.els.chordPrompter.hidden = !(hasChords && this.chordsVisible);
+    }
+
+    const transpose = this.engine.chordTranspose || 0;
+    const transLabel = transpose > 0 ? `+${transpose}` : transpose < 0 ? `−${Math.abs(transpose)}` : '0';
+    if (this.els.btnChordTransReset) this.els.btnChordTransReset.textContent = transLabel;
+    if (this.els.btnStageTransReset) this.els.btnStageTransReset.textContent = transLabel;
+
+    if (!hasChords && !this.els.chordStageDialog?.open) return;
+
+    const state = getChordPrompterState(this.engine.chords, pos, this.engine.duration);
+    const fmt = (entry) => {
+      if (!entry) return { text: '—', empty: true, nc: false };
+      const transposed = transposeChord(entry.chord, transpose);
+      const nc = isNoChord(transposed);
+      return { text: nc ? 'N.C. (Pause)' : transposed, empty: false, nc };
+    };
+
+    const cur = fmt(state.current);
+    const n1 = fmt(state.next[0]);
+    const n2 = fmt(state.next[1]);
+    const pct = `${Math.round(state.progress * 100)}%`;
+    const imminent = state.timeToNext !== null && state.timeToNext <= 0.75;
+
+    if (this.els.chordCurrentSymbol) {
+      this.els.chordCurrentSymbol.textContent = cur.text;
+      this.els.chordCurrentSymbol.classList.toggle('is-no-chord', cur.nc || cur.empty);
+    }
+    if (this.els.chordProgressFill) {
+      this.els.chordProgressFill.style.width = pct;
+      this.els.chordProgressFill.classList.toggle('is-imminent', imminent);
+    }
+    if (this.els.chordNext1) {
+      this.els.chordNext1.textContent = n1.text;
+      this.els.chordNext1.classList.toggle('is-no-chord', n1.nc || n1.empty);
+    }
+    if (this.els.chordNext2) {
+      this.els.chordNext2.textContent = n2.text;
+      this.els.chordNext2.classList.toggle('is-no-chord', n2.nc || n2.empty);
+    }
+
+    if (this.els.chordStageDialog?.open) {
+      if (this.els.stageSongTitle) {
+        this.els.stageSongTitle.textContent = this.engine.songTitle || 'Song';
+      }
+      if (this.els.btnStagePlay) {
+        this.els.btnStagePlay.textContent = this.engine.isPlaying ? '⏸ Pause' : '▶ Play';
+        this.els.btnStagePlay.classList.toggle('is-playing', this.engine.isPlaying);
+      }
+      if (this.els.stageSectionBadge) {
+        let activeMarker = null;
+        for (const m of this.engine.markers || []) {
+          if (m.time <= pos + 0.05) activeMarker = m;
+          else break;
+        }
+        this.els.stageSectionBadge.hidden = !activeMarker;
+        this.els.stageSectionBadge.textContent = activeMarker?.label || '';
+      }
+      if (this.els.stageChordCurrent) {
+        this.els.stageChordCurrent.textContent = cur.text;
+        this.els.stageChordCurrent.classList.toggle('is-no-chord', cur.nc || cur.empty);
+      }
+      if (this.els.stageChordProgressFill) {
+        this.els.stageChordProgressFill.style.width = pct;
+        this.els.stageChordProgressFill.classList.toggle('is-imminent', imminent);
+      }
+      if (this.els.stageChordNext1) {
+        this.els.stageChordNext1.textContent = n1.text;
+        this.els.stageChordNext1.classList.toggle('is-no-chord', n1.nc || n1.empty);
+      }
+      if (this.els.stageChordNext2) {
+        this.els.stageChordNext2.textContent = n2.text;
+        this.els.stageChordNext2.classList.toggle('is-no-chord', n2.nc || n2.empty);
+      }
+    }
   }
 
   _startMeterLoop() {
@@ -583,6 +704,7 @@ export class UIController {
       this.els.timeCurrent.textContent = formatTime(pos);
       this.waveform.setProgress(pos);
       this._syncLiveClickAutoIndicators(pos);
+      this._syncChordPrompter(pos);
 
       const meters = this.engine.getMeters();
       for (const m of meters.tracks) {
@@ -664,6 +786,15 @@ export class UIController {
     this.els.clickAutoLiveStatus.classList.remove('is-on', 'is-off', 'is-bypass');
     this.els.btnMoveClickCueHere.disabled = true;
     this.els.btnDeleteClickCue.disabled = true;
+
+    this.chordsVisible = true;
+    if (this.els.chordPrompter) this.els.chordPrompter.hidden = true;
+    if (this.els.btnToggleChords) {
+      this.els.btnToggleChords.hidden = true;
+      this.els.btnToggleChords.setAttribute('aria-pressed', 'false');
+    }
+    if (this.els.btnChordEdit) this.els.btnChordEdit.hidden = true;
+    if (this.els.chordStageDialog?.open) this.els.chordStageDialog.close();
   }
 
   _renderMarkerChips(selectedSection) {

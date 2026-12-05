@@ -45,6 +45,7 @@ rules_version = '2';
 //   - stems       : list (required, 1..32 stem entries)
 //   - markers     : list (optional, max 64 marker objects)
 //   - bandPresets : list (optional, max 20 preset objects)
+//   - chords      : list (optional, max 300 chord events)
 //   - createdBy   : string (required, immutable, creator UID, 1..128 chars)
 //   - createdAt   : timestamp (required, immutable)
 //   - updatedAt   : timestamp (required)
@@ -139,7 +140,7 @@ service cloud.firestore {
     }
 
     function mtIsValidSong(data) {
-      return mtHasOnlyAllowedFields(['title', 'bpm', 'notes', 'storageType', 'stems', 'markers', 'bandPresets', 'createdBy', 'createdAt', 'updatedAt'])
+      return mtHasOnlyAllowedFields(['title', 'bpm', 'notes', 'storageType', 'stems', 'markers', 'bandPresets', 'chords', 'createdBy', 'createdAt', 'updatedAt'])
         && mtHasRequiredFields(['title', 'bpm', 'notes', 'storageType', 'stems', 'createdBy', 'createdAt', 'updatedAt'])
         && data.title is string
         && data.title.size() >= 1
@@ -156,6 +157,7 @@ service cloud.firestore {
         && data.stems.size() <= 32
         && (!('markers' in data) || (data.markers is list && data.markers.size() <= 64))
         && (!('bandPresets' in data) || (data.bandPresets is list && data.bandPresets.size() <= 20))
+        && (!('chords' in data) || (data.chords is list && data.chords.size() <= 300))
         && data.createdBy is string
         && data.createdBy.size() >= 1
         && data.createdBy.size() <= 128

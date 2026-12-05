@@ -7,6 +7,7 @@ import {
   runWithConcurrency
 } from './audio-cache.js?v=20261204c';
 import { detectBpmFromTracks, roundBpm } from './bpm-detector.js?v=20261203c';
+import { normalizeChords } from './chords.js?v=20261205b';
 import { auth, resolveProtectedStemUrl } from './firebase-config.js?v=20261204c';
 import { computeSongId, loadMix, saveMix } from './storage.js?v=20261203c';
 import {
@@ -181,6 +182,9 @@ export class AudioEngine extends EventTarget {
     this.markers = [];
     this.selectedMarkerId = null;
     this.selectedRangeEndId = null;
+
+    this.chords = [];
+    this.chordTranspose = 0;
 
     this.clickCues = [];
     this.selectedClickCueId = null;
@@ -429,6 +433,7 @@ export class AudioEngine extends EventTarget {
       defaultClickCues: options.defaultClickCues || null,
       defaultBpm: typeof options.defaultBpm === 'number' ? options.defaultBpm : null,
       bandPresets: Array.isArray(options.bandPresets) ? options.bandPresets : [],
+      defaultChords: Array.isArray(options.defaultChords) ? options.defaultChords : null,
       cacheSource
     });
   }
@@ -464,6 +469,8 @@ export class AudioEngine extends EventTarget {
     this.markers = [];
     this.selectedMarkerId = null;
     this.selectedRangeEndId = null;
+    this.chords = [];
+    this.chordTranspose = 0;
     this.clickCues = [];
     this.selectedClickCueId = null;
     this.clickAutoEnabled = false;
@@ -553,6 +560,9 @@ export class AudioEngine extends EventTarget {
       this.bpm = roundBpm(meta.defaultBpm);
       this.bpmSource = this.bpm ? 'Band' : null;
     }
+    if (Array.isArray(meta.defaultChords)) {
+      this.chords = normalizeChords(meta.defaultChords, this.duration);
+    }
 
     // 3. Overlay user's local saved mix if present
     const saved = loadMix(this.songId);
@@ -570,6 +580,9 @@ export class AudioEngine extends EventTarget {
         this.clickAutoEnabled = saved.clickAutoEnabled;
       }
       this.ureiClick = { ...DEFAULT_UREI_CONFIG, enabled: false };
+      if (typeof saved.chordTranspose === 'number' && Number.isFinite(saved.chordTranspose)) {
+        this.chordTranspose = Math.max(-11, Math.min(11, Math.trunc(saved.chordTranspose)));
+      }
       if (typeof saved.bpm === 'number') {
         const cleanBpm = roundBpm(saved.bpm);
         if (cleanBpm) {
@@ -638,6 +651,7 @@ export class AudioEngine extends EventTarget {
       ureiClick: { ...this.ureiClick },
       bpm: this.bpm,
       bpmSource: this.bpmSource,
+      chordTranspose: this.chordTranspose,
       activePresetKey: this.activePresetKey,
       markers: this.markers.map((m) => ({
         id: m.id,
@@ -1160,6 +1174,66 @@ export class AudioEngine extends EventTarget {
     this._rescheduleUreiLive();
     this._persistMix();
     this.dispatchEvent(new CustomEvent('statechange'));
+  }
+
+  // --- Song Chords & Live Prompter Transposition ---
+
+  setChords(list) {
+    this.chords = normalizeChords(list, this.duration);
+    this.dispatchEvent(new CustomEvent('statechange'));
+    return this.chords;
+  }
+
+  addChord(chordSymbol, time = this.getCurrentTime()) {
+    if (!this.tracks.length) return null;
+    const clamped = Math.max(0, Math.min(this.duration, Math.round(time * 1000) / 1000));
+    const entry = {
+      id: `ch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      time: clamped,
+      chord: chordSymbol
+    };
+    const nextList = normalizeChords(
+      [...this.chords.filter((c) => Math.abs(c.time - clamped) >= 0.04), entry],
+      this.duration
+    );
+    this.chords = nextList;
+    const added = this.chords.find((c) => Math.abs(c.time - clamped) < 0.04) || entry;
+    this.dispatchEvent(new CustomEvent('statechange'));
+    return added;
+  }
+
+  updateChord(id, { chord, time } = {}) {
+    const existing = this.chords.find((c) => c.id === id);
+    if (!existing) return null;
+    const nextList = this.chords.map((c) =>
+      c.id === id
+        ? {
+            id: c.id,
+            chord: typeof chord === 'string' ? chord : c.chord,
+            time: typeof time === 'number' && Number.isFinite(time) ? time : c.time
+          }
+        : c
+    );
+    this.chords = normalizeChords(nextList, this.duration);
+    this.dispatchEvent(new CustomEvent('statechange'));
+    return this.chords.find((c) => c.id === id) || null;
+  }
+
+  removeChord(id) {
+    const prevLen = this.chords.length;
+    this.chords = this.chords.filter((c) => c.id !== id);
+    if (this.chords.length === prevLen) return false;
+    this.dispatchEvent(new CustomEvent('statechange'));
+    return true;
+  }
+
+  setChordTranspose(semitones) {
+    const next = Math.max(-11, Math.min(11, Math.trunc(Number(semitones) || 0)));
+    if (next === this.chordTranspose) return this.chordTranspose;
+    this.chordTranspose = next;
+    this._persistMix();
+    this.dispatchEvent(new CustomEvent('statechange'));
+    return this.chordTranspose;
   }
 
   addClickCue(state, time = this.getCurrentTime()) {
@@ -1957,6 +2031,8 @@ export class AudioEngine extends EventTarget {
     this.markers = [];
     this.selectedMarkerId = null;
     this.selectedRangeEndId = null;
+    this.chords = [];
+    this.chordTranspose = 0;
     this.clickCues = [];
     this.selectedClickCueId = null;
     this.clickAutoEnabled = false;

@@ -29,7 +29,8 @@ import {
   runWithConcurrency,
   storagePathToCacheUrl
 } from './audio-cache.js?v=20261204c';
-import { stemNameFromUrl } from './audio-engine.js?v=20261204c';
+import { stemNameFromUrl } from './audio-engine.js?v=20261205b';
+import { serializeChordsForFirestore } from './chords.js?v=20261205b';
 import {
   COLLECTIONS,
   STORAGE_ROOT,
@@ -517,6 +518,9 @@ export class LibraryService {
     if (Array.isArray(song.bandPresets)) {
       payload.bandPresets = song.bandPresets.slice(0, 20);
     }
+    if (Array.isArray(song.chords)) {
+      payload.chords = song.chords.slice(0, 300);
+    }
 
     const batch = writeBatch(db);
     batch.set(doc(db, targetCol, song.id), payload);
@@ -563,6 +567,20 @@ export class LibraryService {
     if (!songId) return;
     await updateDoc(doc(db, this._songCollection(collectionName), songId), {
       markers: serializeCombinedMarkers(markers, clickCues),
+      updatedAt: serverTimestamp()
+    });
+  }
+
+  /**
+   * Saves timed chord events onto a protected Firestore song document (Admin only).
+   * @param {string} songId
+   * @param {Array<{time: number, chord: string}>} chords
+   * @param {string} [collectionName]
+   */
+  async saveSongChords(songId, chords = [], collectionName = COLLECTIONS.SONGS) {
+    if (!songId) return;
+    await updateDoc(doc(db, this._songCollection(collectionName), songId), {
+      chords: serializeChordsForFirestore(chords),
       updatedAt: serverTimestamp()
     });
   }
@@ -675,6 +693,7 @@ export class LibraryService {
     const { defaultMarkers, defaultClickCues } = splitLoadedMarkers(song.markers);
     const defaultBpm = typeof song.bpm === 'number' ? song.bpm : null;
     const bandPresets = Array.isArray(song.bandPresets) ? song.bandPresets : [];
+    const defaultChords = Array.isArray(song.chords) ? song.chords : [];
 
     if (song.storageType === 'external') {
       return engine.fetchAndDecodeUrls(song.stems, {
@@ -685,6 +704,7 @@ export class LibraryService {
         defaultClickCues,
         defaultBpm,
         bandPresets,
+        defaultChords,
         onProgress
       });
     }
@@ -709,6 +729,7 @@ export class LibraryService {
         defaultClickCues,
         defaultBpm,
         bandPresets,
+        defaultChords,
         cacheSource: 'memory'
       });
     }
@@ -793,6 +814,7 @@ export class LibraryService {
       defaultClickCues,
       defaultBpm,
       bandPresets,
+      defaultChords,
       cacheSource
     });
   }
