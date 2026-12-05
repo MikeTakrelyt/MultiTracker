@@ -64,6 +64,7 @@ export class UIController {
     this.waveform = waveform;
     this.isAdmin = false;
     this.privatePresets = [];
+    this.openWaveformTrackIds = new Set();
     this.trackRefs = new Map();
     this._rafId = null;
     this._lastAutoClickVisual = null;
@@ -268,10 +269,35 @@ export class UIController {
     this.els.btnShareLink.hidden = !this.engine.manifestUrl;
 
     this.els.timeDuration.textContent = formatTime(this.engine.duration);
+    this.openWaveformTrackIds.clear();
     this._buildChannelStrips();
     this.syncAllState();
     this.waveform.setBuffers(this.engine.tracks, this.engine.duration);
     this._startMeterLoop();
+  }
+
+  toggleTrackWaveform(trackId) {
+    if (!trackId) return;
+    if (this.openWaveformTrackIds.has(trackId)) {
+      this.openWaveformTrackIds.delete(trackId);
+    } else {
+      this.openWaveformTrackIds.add(trackId);
+    }
+    this.waveform.setOpenTrackIds(this.openWaveformTrackIds);
+    const refs = this.trackRefs.get(trackId);
+    if (refs?.btnWf) {
+      refs.btnWf.setAttribute('aria-pressed', String(this.openWaveformTrackIds.has(trackId)));
+    }
+  }
+
+  closeTrackWaveform(trackId) {
+    if (!trackId || !this.openWaveformTrackIds.has(trackId)) return;
+    this.openWaveformTrackIds.delete(trackId);
+    this.waveform.setOpenTrackIds(this.openWaveformTrackIds);
+    const refs = this.trackRefs.get(trackId);
+    if (refs?.btnWf) {
+      refs.btnWf.setAttribute('aria-pressed', 'false');
+    }
   }
 
   _buildChannelStrips() {
@@ -290,7 +316,18 @@ export class UIController {
         <div class="strip-header">
           <div class="strip-top-row">
             <span class="track-badge mono">CH ${String(track.index + 1).padStart(2, '0')}</span>
-            <button type="button" class="btn-clk" aria-pressed="false" title="Diese Spur als Click/Cue markieren">CLK</button>
+            <div class="strip-top-actions">
+              <button type="button" class="btn-wf" aria-pressed="false" title="Spur-Waveform unter der Haupt-Waveform ein-/ausblenden" aria-label="Waveform für ${this._escapeAttr(track.name)} anzeigen">
+                <svg width="13" height="11" viewBox="0 0 13 11" fill="none" aria-hidden="true">
+                  <rect x="0.5" y="4" width="1.6" height="3" rx="0.8" fill="currentColor"/>
+                  <rect x="3.1" y="1.5" width="1.6" height="8" rx="0.8" fill="currentColor"/>
+                  <rect x="5.7" y="0.5" width="1.6" height="10" rx="0.8" fill="currentColor"/>
+                  <rect x="8.3" y="2.5" width="1.6" height="6" rx="0.8" fill="currentColor"/>
+                  <rect x="10.9" y="4" width="1.6" height="3" rx="0.8" fill="currentColor"/>
+                </svg>
+              </button>
+              <button type="button" class="btn-clk" aria-pressed="false" title="Diese Spur als Click/Cue markieren">CLK</button>
+            </div>
           </div>
           <span class="track-name" title="${this._escapeAttr(track.name)}"></span>
         </div>
@@ -337,6 +374,7 @@ export class UIController {
 
       strip.querySelector('.track-name').textContent = track.name;
 
+      const btnWf = strip.querySelector('.btn-wf');
       const btnClk = strip.querySelector('.btn-clk');
       const btnMute = strip.querySelector('.btn-mute');
       const btnSolo = strip.querySelector('.btn-solo');
@@ -349,6 +387,7 @@ export class UIController {
       const readoutPct = strip.querySelector('.readout-pct');
       const readoutDb = strip.querySelector('.readout-db');
 
+      btnWf.addEventListener('click', () => this.toggleTrackWaveform(track.id));
       btnClk.addEventListener('click', () => this.engine.toggleClickTrack(track.id));
       btnMute.addEventListener('click', () => this.engine.toggleMute(track.id));
       btnSolo.addEventListener('click', () => this.engine.toggleSolo(track.id));
@@ -389,6 +428,7 @@ export class UIController {
       this.els.mixerTracks.appendChild(strip);
       this.trackRefs.set(track.id, {
         strip,
+        btnWf,
         btnClk,
         btnMute,
         btnSolo,
@@ -493,6 +533,7 @@ export class UIController {
       refs.strip.classList.toggle('is-dimmed', !audible);
       refs.strip.classList.toggle('is-click-track', track.isClick);
 
+      refs.btnWf.setAttribute('aria-pressed', String(this.openWaveformTrackIds.has(track.id)));
       refs.btnClk.setAttribute('aria-pressed', String(track.isClick));
       refs.btnMute.setAttribute('aria-pressed', String(track.mute));
       refs.btnSolo.setAttribute('aria-pressed', String(track.solo));
@@ -575,6 +616,7 @@ export class UIController {
 
   clearToDropzone() {
     this._stopMeterLoop();
+    this.openWaveformTrackIds.clear();
     this.waveform.clear();
     this.els.mixerTracks.innerHTML = '';
     this.trackRefs.clear();

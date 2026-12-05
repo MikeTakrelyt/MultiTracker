@@ -39,20 +39,86 @@ export function layoutTagRows(items, { gap = 3, maxRows = 3 } = {}) {
   return { placed, usedRows: maxRowUsed + 1 };
 }
 
+export const TRACK_WAVEFORM_COLORS = [
+  '#2dd4bf',
+  '#4ade80',
+  '#fbbf24',
+  '#c084fc',
+  '#f472b6',
+  '#38bdf8',
+  '#fb7185',
+  '#818cf8'
+];
+
 /**
- * Interactive combined sum waveform canvas with pointer scrubbing and A/B loop overlay.
+ * Computes raw and normalized per-bucket peak envelopes for a single track buffer.
+ * Values below `silenceFloor` (approx. -48 dB) flatten to 0 so silence stays visually flat.
+ * @param {AudioBuffer} buffer
+ * @param {number} totalDuration
+ * @param {{ buckets?: number, silenceFloor?: number }} [options]
+ * @returns {{ raw: Float32Array, normalized: Float32Array, maxPeak: number }}
+ */
+export function computeTrackPeaks(buffer, totalDuration, { buckets = 900, silenceFloor = 0.004 } = {}) {
+  const raw = new Float32Array(buckets);
+  const normalized = new Float32Array(buckets);
+
+  if (!buffer || !(totalDuration > 0) || !(buffer.length > 0)) {
+    return { raw, normalized, maxPeak: 0 };
+  }
+
+  const channels = Math.max(1, buffer.numberOfChannels || 1);
+  const len = buffer.length;
+  const trackDuration = buffer.duration || 0;
+  const trackBuckets = Math.max(1, Math.round((trackDuration / totalDuration) * buckets));
+  const samplesPerBucket = len / trackBuckets;
+
+  let maxPeak = 0;
+  for (let ch = 0; ch < channels; ch += 1) {
+    const data = buffer.getChannelData(ch);
+    for (let b = 0; b < trackBuckets && b < buckets; b += 1) {
+      const start = Math.floor(b * samplesPerBucket);
+      const end = Math.min(len, Math.floor((b + 1) * samplesPerBucket));
+      const step = Math.max(1, Math.floor((end - start) / 40));
+      let maxVal = 0;
+      for (let i = start; i < end; i += step) {
+        const v = Math.abs(data[i]);
+        if (v > maxVal) maxVal = v;
+      }
+      if (maxVal > raw[b]) raw[b] = maxVal;
+      if (raw[b] > maxPeak) maxPeak = raw[b];
+    }
+  }
+
+  const denom = Math.max(maxPeak, silenceFloor);
+  for (let b = 0; b < buckets; b += 1) {
+    const v = raw[b];
+    normalized[b] = v < silenceFloor ? 0 : Math.min(1, v / denom);
+  }
+
+  return { raw, normalized, maxPeak };
+}
+
+/**
+ * Interactive combined sum waveform canvas with pointer scrubbing, A/B loop overlay,
+ * and optional stackable per-track waveform lanes directly below.
  */
 export class WaveformView {
   /**
    * @param {HTMLCanvasElement} canvas
-   * @param {{ onSeek?: (seconds: number) => void }} [options]
+   * @param {{ onSeek?: (seconds: number) => void, lanesContainer?: HTMLElement|null, onLaneClose?: (trackId: string) => void }} [options]
    */
   constructor(canvas, options = {}) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.onSeek = options.onSeek || (() => {});
+    this.lanesContainer = options.lanesContainer || null;
+    this.onLaneClose = options.onLaneClose || (() => {});
 
     this.peaks = new Float32Array(0);
+    this.trackPeaks = new Map();
+    this.openTrackIds = new Set();
+    this._laneElements = new Map();
+
     this.duration = 0;
     this.currentTime = 0;
     this.loopA = null;
@@ -73,31 +139,30 @@ export class WaveformView {
     this._bindEvents();
   }
 
-  _bindEvents() {
-    this._resizeObserver = new ResizeObserver(() => this._syncCanvasSize());
-    this._resizeObserver.observe(this.canvas);
-    this._syncCanvasSize();
+  _bindScrubSurface(targetCanvas) {
+    let scrubbingHere = false;
 
     const ratioFromEvent = (e) => {
-      const rect = this.canvas.getBoundingClientRect();
+      const rect = targetCanvas.getBoundingClientRect();
       if (!rect.width) return 0;
       return Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     };
 
-    this.canvas.addEventListener('pointerdown', (e) => {
+    targetCanvas.addEventListener('pointerdown', (e) => {
       if (!this.duration) return;
+      scrubbingHere = true;
       this.isScrubbing = true;
-      this.canvas.setPointerCapture(e.pointerId);
+      targetCanvas.setPointerCapture(e.pointerId);
       const ratio = ratioFromEvent(e);
       this.hoverRatio = ratio;
       this.onSeek(ratio * this.duration);
     });
 
-    this.canvas.addEventListener('pointermove', (e) => {
+    targetCanvas.addEventListener('pointermove', (e) => {
       if (!this.duration) return;
       const ratio = ratioFromEvent(e);
       this.hoverRatio = ratio;
-      if (this.isScrubbing) {
+      if (scrubbingHere) {
         this.onSeek(ratio * this.duration);
       } else {
         this.render();
@@ -105,20 +170,30 @@ export class WaveformView {
     });
 
     const endScrub = (e) => {
-      if (!this.isScrubbing) return;
+      if (!scrubbingHere) return;
+      scrubbingHere = false;
       this.isScrubbing = false;
-      if (this.canvas.hasPointerCapture(e.pointerId)) {
-        this.canvas.releasePointerCapture(e.pointerId);
+      if (targetCanvas.hasPointerCapture(e.pointerId)) {
+        targetCanvas.releasePointerCapture(e.pointerId);
       }
       this.render();
     };
 
-    this.canvas.addEventListener('pointerup', endScrub);
-    this.canvas.addEventListener('pointercancel', endScrub);
-    this.canvas.addEventListener('pointerleave', () => {
-      this.hoverRatio = null;
-      this.render();
+    targetCanvas.addEventListener('pointerup', endScrub);
+    targetCanvas.addEventListener('pointercancel', endScrub);
+    targetCanvas.addEventListener('pointerleave', () => {
+      if (!scrubbingHere) {
+        this.hoverRatio = null;
+        this.render();
+      }
     });
+  }
+
+  _bindEvents() {
+    this._resizeObserver = new ResizeObserver(() => this._syncCanvasSize());
+    this._resizeObserver.observe(this.canvas);
+    this._syncCanvasSize();
+    this._bindScrubSurface(this.canvas);
   }
 
   _syncCanvasSize() {
@@ -147,34 +222,40 @@ export class WaveformView {
     const buckets = 900;
     const sumPeaks = new Float32Array(buckets);
 
+    this.trackPeaks.clear();
+    this.openTrackIds.clear();
+    this._destroyAllLanes();
+
     if (!tracks.length || !this.duration) {
       this.peaks = sumPeaks;
       this.render();
       return;
     }
 
-    for (const track of tracks) {
+    for (let idx = 0; idx < tracks.length; idx += 1) {
+      const track = tracks[idx];
       const buf = track.buffer;
       if (!buf) continue;
-      const channels = buf.numberOfChannels;
-      const len = buf.length;
-      const trackDuration = buf.duration;
-      const trackBuckets = Math.max(1, Math.round((trackDuration / this.duration) * buckets));
 
-      for (let ch = 0; ch < channels; ch += 1) {
-        const data = buf.getChannelData(ch);
-        const samplesPerBucket = len / trackBuckets;
-        for (let b = 0; b < trackBuckets && b < buckets; b += 1) {
-          const start = Math.floor(b * samplesPerBucket);
-          const end = Math.min(len, Math.floor((b + 1) * samplesPerBucket));
-          const step = Math.max(1, Math.floor((end - start) / 40));
-          let maxVal = 0;
-          for (let i = start; i < end; i += step) {
-            const v = Math.abs(data[i]);
-            if (v > maxVal) maxVal = v;
-          }
-          sumPeaks[b] += maxVal / channels;
-        }
+      const trackIndex = typeof track.index === 'number' ? track.index : idx;
+      const { raw, normalized } = computeTrackPeaks(buf, this.duration, {
+        buckets,
+        silenceFloor: 0.004
+      });
+
+      for (let b = 0; b < buckets; b += 1) {
+        sumPeaks[b] += raw[b];
+      }
+
+      if (track.id) {
+        this.trackPeaks.set(track.id, {
+          id: track.id,
+          index: trackIndex,
+          name: track.name || `Spur ${trackIndex + 1}`,
+          isClick: Boolean(track.isClick),
+          color: TRACK_WAVEFORM_COLORS[trackIndex % TRACK_WAVEFORM_COLORS.length],
+          peaks: normalized
+        });
       }
     }
 
@@ -190,6 +271,272 @@ export class WaveformView {
 
     this.peaks = sumPeaks;
     this.render();
+  }
+
+  /**
+   * Updates which per-track waveform lanes are displayed below the main waveform.
+   * @param {Iterable<string>} trackIds
+   */
+  setOpenTrackIds(trackIds) {
+    this.openTrackIds = new Set(Array.from(trackIds || []).filter((id) => this.trackPeaks.has(id)));
+    this._reconcileLanes();
+    this._renderAllLanes();
+  }
+
+  _destroyAllLanes() {
+    for (const lane of this._laneElements.values()) {
+      lane.resizeObserver?.disconnect();
+      lane.el.remove();
+    }
+    this._laneElements.clear();
+    if (this.lanesContainer) {
+      this.lanesContainer.innerHTML = '';
+      this.lanesContainer.hidden = true;
+    }
+  }
+
+  _reconcileLanes() {
+    if (!this.lanesContainer) return;
+
+    const orderedTracks = Array.from(this.openTrackIds)
+      .map((id) => this.trackPeaks.get(id))
+      .filter(Boolean)
+      .sort((a, b) => a.index - b.index);
+
+    const activeIds = new Set(orderedTracks.map((t) => t.id));
+    for (const [id, lane] of Array.from(this._laneElements.entries())) {
+      if (!activeIds.has(id)) {
+        lane.resizeObserver?.disconnect();
+        lane.el.remove();
+        this._laneElements.delete(id);
+      }
+    }
+
+    for (const trackMeta of orderedTracks) {
+      let lane = this._laneElements.get(trackMeta.id);
+      if (!lane) {
+        lane = this._createLaneDom(trackMeta);
+        this._laneElements.set(trackMeta.id, lane);
+      }
+      this.lanesContainer.appendChild(lane.el);
+    }
+
+    this.lanesContainer.hidden = orderedTracks.length === 0;
+    for (const lane of this._laneElements.values()) {
+      this._syncLaneCanvasSize(lane);
+    }
+  }
+
+  _createLaneDom(trackMeta) {
+    const el = document.createElement('div');
+    el.className = 'track-waveform-lane';
+    el.dataset.trackId = trackMeta.id;
+
+    const canvas = document.createElement('canvas');
+    canvas.className = 'track-waveform-canvas';
+    canvas.setAttribute('aria-label', `Wellenform für ${trackMeta.name}`);
+
+    const label = document.createElement('span');
+    label.className = 'track-waveform-label';
+    const dot = document.createElement('span');
+    dot.className = 'track-waveform-dot';
+    dot.style.backgroundColor = trackMeta.color;
+    const text = document.createElement('span');
+    text.textContent = `CH ${String(trackMeta.index + 1).padStart(2, '0')} · ${trackMeta.name}`;
+    label.append(dot, text);
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'track-waveform-close';
+    closeBtn.setAttribute('aria-label', `${trackMeta.name} Waveform schließen`);
+    closeBtn.title = 'Spur-Waveform ausblenden';
+    closeBtn.textContent = '✕';
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.onLaneClose(trackMeta.id);
+    });
+
+    el.append(canvas, label, closeBtn);
+
+    const lane = {
+      id: trackMeta.id,
+      el,
+      canvas,
+      ctx: canvas.getContext('2d'),
+      width: 0,
+      height: 0,
+      dpr: 1,
+      resizeObserver: null
+    };
+
+    const ro = new ResizeObserver(() => this._syncLaneCanvasSize(lane));
+    ro.observe(canvas);
+    lane.resizeObserver = ro;
+    this._bindScrubSurface(canvas);
+
+    return lane;
+  }
+
+  _syncLaneCanvasSize(lane) {
+    const rect = lane.canvas.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.round(rect.width));
+    const h = Math.max(1, Math.round(rect.height));
+
+    if (w !== lane.width || h !== lane.height || dpr !== lane.dpr) {
+      lane.width = w;
+      lane.height = h;
+      lane.dpr = dpr;
+      lane.canvas.width = Math.round(w * dpr);
+      lane.canvas.height = Math.round(h * dpr);
+      const trackMeta = this.trackPeaks.get(lane.id);
+      if (trackMeta) {
+        this._renderTrackLane(lane, trackMeta);
+      }
+    }
+  }
+
+  _renderAllLanes() {
+    if (!this._laneElements.size) return;
+    for (const [id, lane] of this._laneElements.entries()) {
+      const trackMeta = this.trackPeaks.get(id);
+      if (trackMeta) {
+        this._renderTrackLane(lane, trackMeta);
+      }
+    }
+  }
+
+  _renderTrackLane(lane, trackMeta) {
+    const ctx = lane.ctx;
+    const w = lane.width;
+    const h = lane.height;
+    if (!ctx || !w || !h) return;
+
+    ctx.save();
+    ctx.scale(lane.dpr, lane.dpr);
+    ctx.clearRect(0, 0, w, h);
+
+    ctx.fillStyle = '#0b1018';
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, h / 2);
+    ctx.lineTo(w, h / 2);
+    ctx.stroke();
+
+    if (this.duration > 0 && this.selectedSection && this.selectedSection.end > this.selectedSection.start) {
+      const sx = (this.selectedSection.start / this.duration) * w;
+      const ex = (this.selectedSection.end / this.duration) * w;
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.12)';
+      ctx.fillRect(sx, 0, Math.max(2, ex - sx), h);
+    }
+
+    if (trackMeta.isClick && this.duration > 0 && this.clickCues.length > 0 && this.clickOffIntervals.length > 0) {
+      ctx.save();
+      ctx.globalAlpha = this.clickAutoEnabled ? 1.0 : 0.25;
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.08)';
+      for (const iv of this.clickOffIntervals) {
+        const ix = (iv.start / this.duration) * w;
+        const iw = Math.max(2, ((iv.end - iv.start) / this.duration) * w);
+        ctx.fillRect(ix, 0, iw, h);
+      }
+      ctx.restore();
+    }
+
+    if (this.duration > 0 && (this.loopA !== null || this.loopB !== null)) {
+      const xA = this.loopA !== null ? (this.loopA / this.duration) * w : null;
+      const xB = this.loopB !== null ? (this.loopB / this.duration) * w : null;
+      if (xA !== null && xB !== null && xB > xA) {
+        ctx.fillStyle = this.loopEnabled
+          ? 'rgba(245, 158, 11, 0.16)'
+          : 'rgba(148, 163, 184, 0.08)';
+        ctx.fillRect(xA, 0, xB - xA, h);
+      }
+      ctx.strokeStyle = this.loopEnabled ? '#f59e0b' : '#94a3b8';
+      ctx.lineWidth = 1.25;
+      if (xA !== null) {
+        ctx.beginPath();
+        ctx.moveTo(xA, 0);
+        ctx.lineTo(xA, h);
+        ctx.stroke();
+      }
+      if (xB !== null) {
+        ctx.beginPath();
+        ctx.moveTo(xB, 0);
+        ctx.lineTo(xB, h);
+        ctx.stroke();
+      }
+    }
+
+    const playRatio = this.duration > 0 ? Math.max(0, Math.min(1, this.currentTime / this.duration)) : 0;
+    const playX = playRatio * w;
+
+    const peaks = trackMeta.peaks;
+    if (peaks && peaks.length > 0) {
+      const barStep = 3;
+      const barW = 2;
+      const count = Math.floor(w / barStep);
+      const midY = h / 2;
+      const maxBarHalf = h * 0.42;
+
+      for (let i = 0; i < count; i += 1) {
+        const x = i * barStep;
+        const bucketIdx = Math.min(
+          peaks.length - 1,
+          Math.floor((i / Math.max(1, count)) * peaks.length)
+        );
+        const amp = peaks[bucketIdx];
+        if (amp <= 0) continue;
+
+        const barHalf = Math.max(1.5, amp * maxBarHalf);
+        const isPlayed = x <= playX;
+
+        ctx.save();
+        ctx.fillStyle = trackMeta.color;
+        ctx.globalAlpha = isPlayed ? 0.96 : 0.36;
+        ctx.fillRect(x, midY - barHalf, barW, barHalf * 2);
+        ctx.restore();
+      }
+    }
+
+    if (this.duration > 0 && this.markers.length > 0) {
+      for (const m of this.markers) {
+        const mx = Math.max(0, Math.min(w - 1, (m.time / this.duration) * w));
+        ctx.save();
+        ctx.strokeStyle = m.color || '#38bdf8';
+        ctx.globalAlpha = 0.52;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(mx, 0);
+        ctx.lineTo(mx, h);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    if (this.hoverRatio !== null && this.duration > 0) {
+      const hx = this.hoverRatio * w;
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.35)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(hx, 0);
+      ctx.lineTo(hx, h);
+      ctx.stroke();
+    }
+
+    if (this.duration > 0) {
+      ctx.strokeStyle = '#f8fafc';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(playX, 0);
+      ctx.lineTo(playX, h);
+      ctx.stroke();
+    }
+
+    ctx.restore();
   }
 
   setProgress(currentTime) {
@@ -219,6 +566,9 @@ export class WaveformView {
 
   clear() {
     this.peaks = new Float32Array(0);
+    this.trackPeaks.clear();
+    this.openTrackIds.clear();
+    this._destroyAllLanes();
     this.duration = 0;
     this.currentTime = 0;
     this.loopA = null;
@@ -433,5 +783,6 @@ export class WaveformView {
     }
 
     ctx.restore();
+    this._renderAllLanes();
   }
 }

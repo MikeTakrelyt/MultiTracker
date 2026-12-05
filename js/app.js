@@ -10,18 +10,22 @@ import { AuthService } from './auth.js?v=20261204c';
 import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261204c';
 import { LibraryService } from './library.js?v=20261204c';
 import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261203c';
-import { UIController } from './ui.js?v=20261204a';
-import { WaveformView } from './waveform.js?v=20261203e';
+import { UIController } from './ui.js?v=20261205a';
+import { WaveformView } from './waveform.js?v=20261205a';
 
 const engine = new AudioEngine();
 const authService = new AuthService();
 const libraryService = new LibraryService();
 
 const waveformCanvas = document.getElementById('waveform-canvas');
+const trackWaveformsStack = document.getElementById('track-waveforms-stack');
+let ui = null;
 const waveform = new WaveformView(waveformCanvas, {
-  onSeek: (seconds) => engine.seek(seconds)
+  lanesContainer: trackWaveformsStack,
+  onSeek: (seconds) => engine.seek(seconds),
+  onLaneClose: (trackId) => ui?.closeTrackWaveform(trackId)
 });
-const ui = new UIController(engine, waveform);
+ui = new UIController(engine, waveform);
 
 let currentAuth = authService.state;
 let unsubSongs = null;
