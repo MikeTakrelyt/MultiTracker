@@ -1,4 +1,4 @@
-import { getChordPrompterState, isNoChord, transposeChord } from './chords.js?v=20261205b';
+import { getChordPrompterState, isNoChord, transposeChord } from './chords.js?v=20261205c';
 
 const FIT_MIXER_STORAGE_KEY = 'multitracker:fit-mixer';
 

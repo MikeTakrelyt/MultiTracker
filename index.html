@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#0b0e14">
   <title>MultiTracker – Web Audio Stem Player</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e14'/%3E%3Crect x='12' y='18' width='8' height='28' rx='3' fill='%2338bdf8'/%3E%3Crect x='28' y='10' width='8' height='44' rx='3' fill='%2322c55e'/%3E%3Crect x='44' y='24' width='8' height='22' rx='3' fill='%23f59e0b'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./css/styles.css?v=20261205b">
-  <script type="module" src="./js/app.js?v=20261205b"></script>
+  <link rel="stylesheet" href="./css/styles.css?v=20261205c">
+  <script type="module" src="./js/app.js?v=20261205c"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -260,7 +260,8 @@
 
       <!-- Active Player & Mixer View (Approved Members Only) -->
       <section id="player-view" class="player-view" hidden aria-label="Multitrack Player und Mischpult">
-        <section class="transport-panel" aria-label="Transport und Zeitleiste">
+        <div class="player-main-column">
+          <section class="transport-panel" aria-label="Transport und Zeitleiste">
           <div class="transport-controls">
             <div class="transport-buttons">
               <button
@@ -556,6 +557,90 @@
             </div>
           </aside>
         </section>
+        </div>
+
+        <!-- Docked Right-Side Panel for Admin Chord Editor & Live Tap-Sync -->
+        <aside id="chord-editor-panel" class="chord-editor-panel" hidden aria-labelledby="chord-editor-title">
+          <div class="chord-editor-panel-header">
+            <h2 id="chord-editor-title">Akkorde &amp; Tap-Sync</h2>
+            <button type="button" id="btn-close-chord-editor" class="btn btn-ghost btn-sm" aria-label="Akkord-Editor schließen">✕</button>
+          </div>
+
+          <div class="chord-editor-panel-body">
+            <div class="chord-editor-section">
+              <label for="chord-seq-input" class="field-label">1. Akkord-/Lyrics-Sheet oder Akkordfolge einfügen</label>
+              <textarea
+                id="chord-seq-input"
+                class="textarea-input mono chord-sheet-textarea"
+                rows="5"
+                placeholder="[Verse 1]&#10;C              F         G&#10;Santa Claus is coming to town&#10;oder einfach: Am | F | C | G"
+              ></textarea>
+              <div id="chord-sheet-summary" class="chord-sheet-summary">Noch keine Akkorde erkannt</div>
+              <div class="chord-editor-row">
+                <button type="button" id="btn-tap-sync-start" class="btn btn-primary btn-sm">▶ Tap-Sync starten</button>
+                <button type="button" id="btn-chord-load-seq" class="btn btn-secondary btn-sm">Aus Song laden</button>
+                <button type="button" id="btn-tap-sync-undo" class="btn btn-ghost btn-sm" hidden>↩ Undo [⌫]</button>
+              </div>
+              <label class="checkbox-row chord-overwrite-row">
+                <input type="checkbox" id="chk-tap-sync-overwrite" checked>
+                <span>Vorhandene Akkorde ab Startposition ersetzen</span>
+              </label>
+              <p class="field-help">
+                Waveform &amp; Mixer bleiben links bedienbar. Bei aktivem Tap-Sync mit <kbd>T</kbd> tippen, <kbd>Leertaste</kbd> für Play/Pause, <kbd>←</kbd>/<kbd>→</kbd> ±5 s.
+              </p>
+
+              <div id="tap-sync-live-box" class="tap-sync-live-box" hidden>
+                <div class="tap-sync-meta-row">
+                  <span id="tap-sync-section-badge" class="stage-section-badge" hidden>Verse 1</span>
+                  <span id="tap-sync-counter" class="mono">0 / 0</span>
+                </div>
+                <button type="button" id="btn-tap-sync-stamp" class="btn btn-accent tap-sync-btn">
+                  <span class="tap-sync-kicker">JETZT TIPPEN [<kbd>T</kbd>]</span>
+                  <strong id="tap-sync-next-chord" class="tap-sync-chord">Am</strong>
+                  <span id="tap-sync-upcoming" class="tap-sync-upcoming">Danach: F → C</span>
+                </button>
+                <div id="tap-sync-lyric-line" class="tap-sync-lyric-line" hidden></div>
+                <div class="tap-sync-footer">
+                  <div class="chord-editor-row">
+                    <button type="button" id="btn-tap-sync-play" class="btn btn-sm btn-secondary">⏸ Pause</button>
+                    <button type="button" id="btn-tap-sync-stop" class="btn btn-sm btn-ghost">Tap-Sync beenden</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="tap-sync-queue-wrap" class="tap-sync-queue-wrap" hidden>
+                <span class="field-label">Akkord-Warteschlange (Klick = ab hier weitertippen)</span>
+                <div id="tap-sync-queue-view" class="tap-sync-queue-view"></div>
+              </div>
+            </div>
+
+            <div class="chord-editor-section">
+              <label for="chord-single-input" class="field-label">2. Einzel-Akkord an Playhead setzen &amp; Feinschliff</label>
+              <div class="chord-editor-row">
+                <input
+                  type="text"
+                  id="chord-single-input"
+                  class="text-input mono chord-single-input"
+                  placeholder="z. B. Am7 oder F#m"
+                  maxlength="24"
+                >
+                <button type="button" id="btn-chord-add-here" class="btn btn-secondary btn-sm">+ Hier setzen</button>
+                <button type="button" id="btn-chord-add-nc" class="btn btn-ghost btn-sm" title="Pause / N.C. an aktueller Position setzen">+ N.C.</button>
+              </div>
+              <div id="chord-editor-list" class="chord-editor-list"></div>
+            </div>
+
+            <p id="chord-editor-error" class="dialog-error" role="alert" hidden></p>
+
+            <div class="dialog-actions chord-editor-actions">
+              <button type="button" id="btn-chord-clear-all" class="btn btn-danger btn-sm">Alle löschen</button>
+              <div class="chord-editor-row">
+                <button type="button" id="btn-cancel-chord-editor" class="btn btn-ghost btn-sm">Schließen</button>
+                <button type="button" id="btn-save-band-chords" class="btn btn-accent btn-sm">Für Band speichern</button>
+              </div>
+            </div>
+          </div>
+        </aside>
       </section>
     </main>
   </div>
@@ -770,77 +855,6 @@
           <div class="chord-stage-next-row">
             <div id="stage-chord-next-1" class="chord-stage-next is-primary">—</div>
             <div id="stage-chord-next-2" class="chord-stage-next is-secondary">—</div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </dialog>
-
-  <!-- Native Modal Dialog for Admin Chord Editor & Live Tap-Sync -->
-  <dialog id="chord-editor-dialog" class="modal-dialog modal-dialog-lg" closedby="any" aria-labelledby="chord-editor-title">
-    <div class="dialog-card">
-      <div class="dialog-header">
-        <h1 id="chord-editor-title">Akkorde &amp; Live Tap-Sync</h1>
-        <button type="button" id="btn-close-chord-editor" class="btn btn-ghost btn-sm" aria-label="Akkord-Editor schließen">✕</button>
-      </div>
-
-      <div class="dialog-body">
-        <div class="chord-editor-section">
-          <label for="chord-seq-input" class="field-label">1. Akkordfolge eingeben oder einfügen (Leerzeichen, <code>|</code> oder Zeilenumbruch • <code>N.C.</code> = Pause)</label>
-          <textarea
-            id="chord-seq-input"
-            class="textarea-input mono"
-            rows="3"
-            placeholder="z. B. Am | F | C | G&#10;Am | F | G | N.C."
-          ></textarea>
-          <div class="chord-editor-row">
-            <button type="button" id="btn-tap-sync-start" class="btn btn-primary btn-sm">▶ Tap-Sync starten</button>
-            <button type="button" id="btn-chord-load-seq" class="btn btn-secondary btn-sm">Aus Song übernehmen</button>
-            <button type="button" id="btn-tap-sync-undo" class="btn btn-ghost btn-sm" hidden>↩ Letzten Tap zurück</button>
-          </div>
-          <p class="field-help">
-            Tipp: Bei aktivem Tap-Sync einfach Song mitlaufen lassen und bei jedem Akkordwechsel <kbd>T</kbd> drücken (oder auf den Button tippen).
-          </p>
-
-          <div id="tap-sync-live-box" class="tap-sync-live-box" hidden>
-            <button type="button" id="btn-tap-sync-stamp" class="btn btn-accent tap-sync-btn">
-              <span class="tap-sync-kicker">JETZT TIPPEN [<kbd>T</kbd>]</span>
-              <strong id="tap-sync-next-chord" class="tap-sync-chord">Am</strong>
-              <span id="tap-sync-upcoming" class="tap-sync-upcoming">Danach: F → C</span>
-            </button>
-            <div class="tap-sync-footer">
-              <span id="tap-sync-counter" class="mono">0 / 0</span>
-              <div class="chord-editor-row">
-                <button type="button" id="btn-tap-sync-play" class="btn btn-sm btn-secondary">⏸ Pause</button>
-                <button type="button" id="btn-tap-sync-stop" class="btn btn-sm btn-ghost">Tap-Sync beenden</button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="chord-editor-section">
-          <label for="chord-single-input" class="field-label">2. Einzel-Akkord an aktueller Position setzen &amp; Feinschliff</label>
-          <div class="chord-editor-row">
-            <input
-              type="text"
-              id="chord-single-input"
-              class="text-input mono chord-single-input"
-              placeholder="z. B. Am7 oder F#m"
-              maxlength="24"
-            >
-            <button type="button" id="btn-chord-add-here" class="btn btn-secondary btn-sm">+ Hier setzen</button>
-            <button type="button" id="btn-chord-add-nc" class="btn btn-ghost btn-sm" title="Pause / N.C. an aktueller Position setzen">+ N.C. (Pause)</button>
-          </div>
-          <div id="chord-editor-list" class="chord-editor-list"></div>
-        </div>
-
-        <p id="chord-editor-error" class="dialog-error" role="alert" hidden></p>
-
-        <div class="dialog-actions chord-editor-actions">
-          <button type="button" id="btn-chord-clear-all" class="btn btn-danger btn-sm">Alle löschen</button>
-          <div class="chord-editor-row">
-            <button type="button" id="btn-cancel-chord-editor" class="btn btn-ghost">Schließen</button>
-            <button type="button" id="btn-save-band-chords" class="btn btn-accent">Für Band speichern</button>
           </div>
         </div>
       </div>

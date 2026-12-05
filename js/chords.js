@@ -29,6 +29,12 @@ const NOTE_TO_INDEX = {
 };
 
 const NO_CHORD_REGEX = /^(n\.?\s*c\.?|pause|break|rest|-|—|x)$/i;
+const CHORD_TOKEN_REGEX =
+  /^[A-G](?:#|b)?(?:(?:maj|min|dim|aug|sus|add|m|M|\+|°|ø)?(?:2|4|5|6|7|9|11|13|6\/9|maj7|maj9|maj11|maj13|min7|min9|min11|m7|m9|m11|dim7|aug7|sus2|sus4|add2|add4|add9|add11|add13|b5|#5|b9|#9|#11|b13|no3|no5|omit3|omit5|\((?:add|sus|no|omit|[#b])?\d+(?:,(?:[#b])?\d+)*\))*)(?:\/[A-G](?:#|b)?)?$/;
+const BAR_OR_DECOR_REGEX = /^(\|+|:?\||\|:?|\/|%|\(\d+x\)|\(x\d+\)|x\d+|\d+x)$/i;
+const COLON_SECTION_REGEX =
+  /^\s*((?:intro|verse|pre-?chorus|chorus|refrain|bridge|solo|outro|interlude|coda|ending|breakdown|tag|instrumental|hook)\b[^:]{0,30}):\s*$/i;
+const LOWERCASE_PROSE_REGEX = /^[a-zäöüß'’]{3,}$/;
 
 /**
  * Checks whether a chord token represents "No Chord" / pause.
@@ -37,6 +43,22 @@ const NO_CHORD_REGEX = /^(n\.?\s*c\.?|pause|break|rest|-|—|x)$/i;
  */
 export function isNoChord(chord) {
   return NO_CHORD_REGEX.test(String(chord || '').trim());
+}
+
+/**
+ * Checks whether a token is a valid chord symbol (case-sensitive root A-G) or N.C./pause.
+ * Rejects prose/lyric words such as "You", "better", "a", "He's", "Santa", "good".
+ * @param {string} raw
+ * @returns {boolean}
+ */
+export function isValidChordToken(raw) {
+  const cleaned = String(raw || '')
+    .replace(/\u266f/g, '#')
+    .replace(/\u266d/g, 'b')
+    .trim();
+  if (!cleaned) return false;
+  if (isNoChord(cleaned)) return true;
+  return CHORD_TOKEN_REGEX.test(cleaned);
 }
 
 /**
@@ -54,26 +76,140 @@ export function normalizeChordSymbol(raw) {
   return cleaned.slice(0, 24);
 }
 
+function extractSectionHeader(line) {
+  const bracketMatch = String(line || '').match(/^\s*\[([^\]]+)\]\s*$/);
+  if (bracketMatch) return bracketMatch[1].trim();
+  const colonMatch = String(line || '').match(COLON_SECTION_REGEX);
+  if (colonMatch) return colonMatch[1].trim();
+  return null;
+}
+
+function classifyChordLine(rawLine) {
+  let scanText = String(rawLine || '');
+  let baseCol = 0;
+  let inlineSection = null;
+
+  const inlineMatch = scanText.match(/^(\s*\[([^\]]+)\]\s+)(.+)$/);
+  if (inlineMatch) {
+    inlineSection = inlineMatch[2].trim();
+    baseCol = inlineMatch[1].length;
+    scanText = inlineMatch[3];
+  }
+
+  const chords = [];
+  let others = 0;
+  let hasLowercaseProseWord = false;
+  const tokenRegex = /[^\s|,;]+/g;
+  let match;
+
+  while ((match = tokenRegex.exec(scanText)) !== null) {
+    const rawToken = match[0];
+    if (BAR_OR_DECOR_REGEX.test(rawToken)) continue;
+
+    let candidate = rawToken;
+    const parenMatch = candidate.match(/^\(([^()]+)\)$/);
+    if (parenMatch && isValidChordToken(parenMatch[1])) {
+      candidate = parenMatch[1];
+    }
+
+    if (isValidChordToken(candidate)) {
+      chords.push({
+        chord: normalizeChordSymbol(candidate),
+        col: baseCol + match.index
+      });
+    } else {
+      others += 1;
+      if (LOWERCASE_PROSE_REGEX.test(rawToken)) {
+        hasLowercaseProseWord = true;
+      }
+    }
+  }
+
+  const total = chords.length + others;
+  const isChordLine =
+    chords.length >= 1 &&
+    (others === 0 || (chords.length >= 2 && chords.length / total >= 0.75 && !hasLowercaseProseWord));
+
+  return { isChordLine, inlineSection, tokens: chords };
+}
+
 /**
- * Parses a pasted or typed chord sequence (whitespace, bars `|`, commas, newlines) into normalized chord symbols.
- * Skips bracketed section headers such as `[Chorus]` and bare barlines.
+ * Parses a pasted Chord & Lyrics sheet (or plain chord sequence) into ordered chord events
+ * tagged with `[Section]` labels and optional aligned lyric lines for Tap-Sync guidance.
+ * @param {string} rawText
+ * @returns {{ items: Array<{ index: number, chord: string, section: string, lyric: string, col: number, nextCol: number }>, hasLyrics: boolean, sectionCount: number }}
+ */
+export function parseChordSheet(rawText) {
+  if (!rawText) return { items: [], hasLyrics: false, sectionCount: 0 };
+
+  const lines = String(rawText).replace(/\r\n?/g, '\n').split('\n');
+  let currentSection = '';
+  const items = [];
+  const sectionsSet = new Set();
+  let hasLyrics = false;
+
+  for (let i = 0; i < lines.length && items.length < MAX_CHORDS; i += 1) {
+    const line = lines[i];
+    if (!line.trim()) continue;
+
+    const header = extractSectionHeader(line);
+    if (header !== null) {
+      currentSection = header;
+      continue;
+    }
+
+    const classified = classifyChordLine(line);
+    if (!classified.isChordLine) continue;
+
+    if (classified.inlineSection) {
+      currentSection = classified.inlineSection;
+    }
+
+    let lyricLine = '';
+    if (i + 1 < lines.length) {
+      const nextLine = lines[i + 1];
+      if (
+        nextLine.trim() &&
+        extractSectionHeader(nextLine) === null &&
+        !classifyChordLine(nextLine).isChordLine
+      ) {
+        lyricLine = nextLine.trimEnd();
+        hasLyrics = true;
+        i += 1;
+      }
+    }
+
+    for (let k = 0; k < classified.tokens.length && items.length < MAX_CHORDS; k += 1) {
+      const tok = classified.tokens[k];
+      const nextCol = k + 1 < classified.tokens.length ? classified.tokens[k + 1].col : lyricLine.length;
+      items.push({
+        index: items.length,
+        chord: tok.chord,
+        section: currentSection,
+        lyric: lyricLine,
+        col: tok.col,
+        nextCol
+      });
+      if (currentSection) {
+        sectionsSet.add(currentSection);
+      }
+    }
+  }
+
+  return {
+    items,
+    hasLyrics,
+    sectionCount: sectionsSet.size
+  };
+}
+
+/**
+ * Parses a pasted or typed chord sequence (or full sheet) into normalized chord symbols.
  * @param {string} rawText
  * @returns {Array<string>}
  */
 export function parseChordSequence(rawText) {
-  if (!rawText) return [];
-  // Strip bracketed section headers like [Intro], [Chorus] cleanly before tokenizing.
-  const withoutSections = String(rawText).replace(/\[[^\]]*\]/g, ' ');
-  const tokens = withoutSections.split(/[\s|,;]+/);
-  const result = [];
-
-  for (const token of tokens) {
-    const clean = normalizeChordSymbol(token);
-    if (!clean) continue;
-    result.push(clean);
-    if (result.length >= MAX_CHORDS) break;
-  }
-  return result;
+  return parseChordSheet(rawText).items.map((item) => item.chord);
 }
 
 /**

@@ -7,7 +7,7 @@ import {
   runWithConcurrency
 } from './audio-cache.js?v=20261204c';
 import { detectBpmFromTracks, roundBpm } from './bpm-detector.js?v=20261203c';
-import { normalizeChords } from './chords.js?v=20261205b';
+import { normalizeChords } from './chords.js?v=20261205c';
 import { auth, resolveProtectedStemUrl } from './firebase-config.js?v=20261204c';
 import { computeSongId, loadMix, saveMix } from './storage.js?v=20261203c';
 import {
@@ -1225,6 +1225,15 @@ export class AudioEngine extends EventTarget {
     if (this.chords.length === prevLen) return false;
     this.dispatchEvent(new CustomEvent('statechange'));
     return true;
+  }
+
+  removeChordsFrom(startTime) {
+    const threshold = Math.max(0, Number(startTime) || 0);
+    const prevLen = this.chords.length;
+    this.chords = this.chords.filter((c) => c.time < threshold);
+    if (this.chords.length === prevLen) return 0;
+    this.dispatchEvent(new CustomEvent('statechange'));
+    return prevLen - this.chords.length;
   }
 
   setChordTranspose(semitones) {
