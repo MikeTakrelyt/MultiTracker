@@ -7,7 +7,7 @@ import {
   runWithConcurrency
 } from './audio-cache.js?v=20261204c';
 import { detectBpmFromTracks, roundBpm } from './bpm-detector.js?v=20261203c';
-import { normalizeChords } from './chords.js?v=20261205c';
+import { normalizeChords } from './chords.js?v=20261205d';
 import { auth, resolveProtectedStemUrl } from './firebase-config.js?v=20261204c';
 import { computeSongId, loadMix, saveMix } from './storage.js?v=20261203c';
 import {
@@ -1184,13 +1184,17 @@ export class AudioEngine extends EventTarget {
     return this.chords;
   }
 
-  addChord(chordSymbol, time = this.getCurrentTime()) {
+  addChord(chordSymbol, time = this.getCurrentTime(), meta = null) {
     if (!this.tracks.length) return null;
     const clamped = Math.max(0, Math.min(this.duration, Math.round(time * 1000) / 1000));
     const entry = {
       id: `ch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       time: clamped,
-      chord: chordSymbol
+      chord: chordSymbol,
+      lyric: meta?.lyric || '',
+      section: meta?.section || '',
+      col: meta?.col || 0,
+      nextCol: meta?.nextCol || 0
     };
     const nextList = normalizeChords(
       [...this.chords.filter((c) => Math.abs(c.time - clamped) >= 0.04), entry],
@@ -1208,6 +1212,7 @@ export class AudioEngine extends EventTarget {
     const nextList = this.chords.map((c) =>
       c.id === id
         ? {
+            ...c,
             id: c.id,
             chord: typeof chord === 'string' ? chord : c.chord,
             time: typeof time === 'number' && Number.isFinite(time) ? time : c.time

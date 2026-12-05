@@ -214,10 +214,11 @@ export function parseChordSequence(rawText) {
 
 /**
  * Normalizes and sorts a list of timed chord events (`{ id, time, chord }` or compact `{ t, c }`).
+ * Preserves optional lyric/section metadata (`lyric`/`l`, `section`/`s`, `col`/`cs`, `nextCol`/`ce`).
  * Deduplicates entries within 0.04 s (keeping the later entry) and clamps times to `[0, maxDuration]`.
  * @param {Array<object>} list
  * @param {number} [maxDuration]
- * @returns {Array<{ id: string, time: number, chord: string }>}
+ * @returns {Array<{ id: string, time: number, chord: string, lyric: string, section: string, col: number, nextCol: number }>}
  */
 export function normalizeChords(list, maxDuration = Infinity) {
   if (!Array.isArray(list) || !list.length) return [];
@@ -232,12 +233,23 @@ export function normalizeChords(list, maxDuration = Infinity) {
     if (!Number.isFinite(rawTime) || !chord) continue;
 
     const clamped = Math.max(0, Math.min(cap, rawTime));
+    const lyric = String(item.lyric ?? item.l ?? '').trimEnd().slice(0, 160);
+    const section = String(item.section ?? item.s ?? '').trim().slice(0, 48);
+    const rawCol = Number(item.col ?? item.cs);
+    const rawNextCol = Number(item.nextCol ?? item.ce);
+    const col = Number.isFinite(rawCol) ? Math.max(0, Math.trunc(rawCol)) : 0;
+    const nextCol = Number.isFinite(rawNextCol) ? Math.max(0, Math.trunc(rawNextCol)) : 0;
+
     cleaned.push({
       id:
         String(item.id || '').trim() ||
         `ch-${Math.round(clamped * 1000)}-${i}-${Math.random().toString(36).slice(2, 6)}`,
       time: Math.round(clamped * 1000) / 1000,
-      chord
+      chord,
+      lyric,
+      section,
+      col,
+      nextCol
     });
   }
 
@@ -258,15 +270,169 @@ export function normalizeChords(list, maxDuration = Infinity) {
 }
 
 /**
- * Converts normalized chord events into compact Firestore objects `{ t, c }`.
- * @param {Array<{ time: number, chord: string }>} chords
- * @returns {Array<{ t: number, c: string }>}
+ * Converts normalized chord events into compact Firestore objects `{ t, c, l?, s?, cs?, ce? }`.
+ * @param {Array<{ time: number, chord: string, lyric?: string, section?: string, col?: number, nextCol?: number }>} chords
+ * @returns {Array<{ t: number, c: string, l?: string, s?: string, cs?: number, ce?: number }>}
  */
 export function serializeChordsForFirestore(chords) {
-  return normalizeChords(chords).map((c) => ({
-    t: Number(c.time) || 0,
-    c: String(c.chord).slice(0, 24)
-  }));
+  return normalizeChords(chords).map((c) => {
+    const out = {
+      t: Number(c.time) || 0,
+      c: String(c.chord).slice(0, 24)
+    };
+    if (c.section) out.s = c.section.slice(0, 48);
+    if (c.lyric) {
+      out.l = c.lyric.slice(0, 160);
+      if (c.col > 0) out.cs = c.col;
+      if (c.nextCol > c.col) out.ce = c.nextCol;
+    }
+    return out;
+  });
+}
+
+/**
+ * Computes word-boundary-snapped `{ before, highlight, after }` slices for a lyric line
+ * aligned with a chord column range `[col, nextCol)`.
+ * @param {string} line
+ * @param {number} [col]
+ * @param {number} [nextCol]
+ * @returns {{ before: string, highlight: string, after: string }}
+ */
+export function computeLyricHighlightSlice(line, col = 0, nextCol = 0) {
+  const text = String(line || '');
+  if (!text) return { before: '', highlight: '', after: '' };
+
+  let start = Math.max(0, Math.min(text.length, Number(col) || 0));
+  let end = Math.max(start, Math.min(text.length, Number(nextCol) || text.length));
+
+  if (start > 0 && start < text.length && !/\s/.test(text[start]) && !/\s/.test(text[start - 1])) {
+    while (start > 0 && !/\s/.test(text[start - 1])) {
+      start -= 1;
+    }
+  }
+  if (end > start && end < text.length && !/\s/.test(text[end]) && !/\s/.test(text[end - 1])) {
+    while (end < text.length && !/\s/.test(text[end])) {
+      end += 1;
+    }
+  }
+  if (!text.slice(start, end).trim()) {
+    while (start < text.length && /\s/.test(text[start])) {
+      start += 1;
+    }
+    end = start;
+    while (end < text.length && !/\s/.test(text[end])) {
+      end += 1;
+    }
+  }
+
+  const snippet = text.slice(start, end);
+  if (!snippet.trim()) {
+    return { before: text, highlight: '', after: '' };
+  }
+
+  return {
+    before: text.slice(0, start),
+    highlight: snippet,
+    after: text.slice(end)
+  };
+}
+
+/**
+ * Computes current + upcoming lyric teleprompter state for the active chord index.
+ * @param {Array<{ chord: string, lyric?: string, section?: string, col?: number, nextCol?: number }>} chords
+ * @param {number} currentIndex
+ * @returns {{ hasLyrics: boolean, currentLine: string, nextLine: string, section: string, col: number, nextCol: number }}
+ */
+export function getLyricTeleprompterState(chords, currentIndex) {
+  if (!Array.isArray(chords) || !chords.some((c) => Boolean(c?.lyric))) {
+    return { hasLyrics: false, currentLine: '', nextLine: '', section: '', col: 0, nextCol: 0 };
+  }
+
+  if (currentIndex < 0) {
+    const firstLyricEntry = chords.find((c) => Boolean(c?.lyric));
+    return {
+      hasLyrics: true,
+      currentLine: '',
+      nextLine: firstLyricEntry?.lyric || '',
+      section: chords[0]?.section || '',
+      col: 0,
+      nextCol: 0
+    };
+  }
+
+  const cur = chords[currentIndex] || null;
+  const currentLine = cur?.lyric || '';
+  const section = cur?.section || '';
+  const col = cur?.col || 0;
+  const nextCol = cur?.nextCol || currentLine.length;
+
+  let nextLine = '';
+  for (let j = currentIndex + 1; j < chords.length; j += 1) {
+    const candidate = chords[j]?.lyric || '';
+    if (candidate && candidate !== currentLine) {
+      nextLine = candidate;
+      break;
+    }
+  }
+
+  return {
+    hasLyrics: true,
+    currentLine,
+    nextLine,
+    section,
+    col,
+    nextCol
+  };
+}
+
+/**
+ * Enriches existing timed chords with `{ lyric, section, col, nextCol }` from parsed sheet items
+ * without changing any chord timing (`id`, `time`, `chord`).
+ * @param {Array<object>} timedChords
+ * @param {Array<object>} sheetItems
+ * @returns {{ chords: Array<object>, matchedCount: number }}
+ */
+export function attachSheetLyricsToChords(timedChords, sheetItems) {
+  if (!Array.isArray(timedChords) || !timedChords.length || !Array.isArray(sheetItems) || !sheetItems.length) {
+    return { chords: Array.isArray(timedChords) ? timedChords : [], matchedCount: 0 };
+  }
+
+  const sameLength = timedChords.length === sheetItems.length;
+  let sheetCursor = 0;
+  let matchedCount = 0;
+
+  const enriched = timedChords.map((tc, idx) => {
+    const targetNorm = normalizeChordSymbol(tc.chord);
+    let foundIdx = -1;
+    const maxLook = Math.min(sheetItems.length, sheetCursor + 3);
+    for (let k = sheetCursor; k < maxLook; k += 1) {
+      if (normalizeChordSymbol(sheetItems[k].chord) === targetNorm) {
+        foundIdx = k;
+        break;
+      }
+    }
+
+    if (foundIdx === -1 && sameLength && sheetCursor < sheetItems.length) {
+      foundIdx = idx;
+    }
+
+    if (foundIdx !== -1) {
+      const src = sheetItems[foundIdx];
+      sheetCursor = foundIdx + 1;
+      matchedCount += 1;
+      return {
+        ...tc,
+        lyric: String(src.lyric || ''),
+        section: String(src.section || ''),
+        col: Number(src.col) || 0,
+        nextCol: Number(src.nextCol) || 0
+      };
+    }
+
+    return { ...tc };
+  });
+
+  return { chords: enriched, matchedCount };
 }
 
 function transposeRootToken(rootLetter, accidental, semitones, preferFlatsHint) {

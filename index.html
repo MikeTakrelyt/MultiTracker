@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#0b0e14">
   <title>MultiTracker – Web Audio Stem Player</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e14'/%3E%3Crect x='12' y='18' width='8' height='28' rx='3' fill='%2338bdf8'/%3E%3Crect x='28' y='10' width='8' height='44' rx='3' fill='%2322c55e'/%3E%3Crect x='44' y='24' width='8' height='22' rx='3' fill='%23f59e0b'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./css/styles.css?v=20261205c">
-  <script type="module" src="./js/app.js?v=20261205c"></script>
+  <link rel="stylesheet" href="./css/styles.css?v=20261205d">
+  <script type="module" src="./js/app.js?v=20261205d"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -283,6 +283,13 @@
               >
                 ■ Stop
               </button>
+            </div>
+
+            <div id="transport-lyrics" class="transport-lyrics" hidden aria-label="Live-Songtext">
+              <div id="transport-lyrics-track" class="transport-lyrics-track">
+                <div id="transport-lyric-current" class="transport-lyric-current"></div>
+                <div id="transport-lyric-next" class="transport-lyric-next"></div>
+              </div>
             </div>
 
             <div class="time-readout mono" aria-label="Aktuelle Position und Gesamtdauer">
@@ -579,6 +586,7 @@
               <div class="chord-editor-row">
                 <button type="button" id="btn-tap-sync-start" class="btn btn-primary btn-sm">▶ Tap-Sync starten</button>
                 <button type="button" id="btn-chord-load-seq" class="btn btn-secondary btn-sm">Aus Song laden</button>
+                <button type="button" id="btn-chord-apply-lyrics" class="btn btn-ghost btn-sm" hidden title="Lyrics aus dem eingefügten Sheet auf bestehende getimte Akkorde übertragen">Lyrics zuordnen</button>
                 <button type="button" id="btn-tap-sync-undo" class="btn btn-ghost btn-sm" hidden>↩ Undo [⌫]</button>
               </div>
               <label class="checkbox-row chord-overwrite-row">
@@ -848,6 +856,11 @@
           <div class="chord-progress-track chord-progress-track-lg" aria-hidden="true">
             <div id="stage-chord-progress-fill" class="chord-progress-fill"></div>
           </div>
+        </div>
+
+        <div id="stage-lyrics" class="stage-lyrics" hidden aria-label="Aktuelle Textzeile">
+          <div id="stage-lyric-current" class="stage-lyric-current"></div>
+          <div id="stage-lyric-next" class="stage-lyric-next"></div>
         </div>
 
         <div class="chord-stage-queue">

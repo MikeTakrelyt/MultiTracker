@@ -5,13 +5,13 @@ import {
   isSongCached,
   syncDiskCacheIndex
 } from './audio-cache.js?v=20261204c';
-import { AudioEngine } from './audio-engine.js?v=20261205c';
+import { AudioEngine } from './audio-engine.js?v=20261205d';
 import { AuthService } from './auth.js?v=20261204c';
-import { parseChordSheet } from './chords.js?v=20261205c';
+import { attachSheetLyricsToChords, computeLyricHighlightSlice, parseChordSheet } from './chords.js?v=20261205d';
 import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261204c';
-import { LibraryService } from './library.js?v=20261205c';
+import { LibraryService } from './library.js?v=20261205d';
 import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261203c';
-import { UIController, formatTime } from './ui.js?v=20261205c';
+import { UIController, formatTime } from './ui.js?v=20261205d';
 import { WaveformView } from './waveform.js?v=20261205a';
 
 const engine = new AudioEngine();
@@ -1296,6 +1296,7 @@ const tapSyncQueueWrap = document.getElementById('tap-sync-queue-wrap');
 const tapSyncQueueView = document.getElementById('tap-sync-queue-view');
 const btnTapSyncUndo = document.getElementById('btn-tap-sync-undo');
 const btnTapSyncPlay = document.getElementById('btn-tap-sync-play');
+const btnChordApplyLyrics = document.getElementById('btn-chord-apply-lyrics');
 const chordSingleInput = document.getElementById('chord-single-input');
 const chordEditorList = document.getElementById('chord-editor-list');
 const chordEditorError = document.getElementById('chord-editor-error');
@@ -1340,44 +1341,21 @@ function renderTapSyncLyric(item) {
   }
 
   tapSyncLyricLineEl.hidden = false;
-  let start = Math.max(0, Math.min(line.length, item.col || 0));
-  let end = Math.max(start, Math.min(line.length, item.nextCol || line.length));
-
-  if (start > 0 && start < line.length && !/\s/.test(line[start]) && !/\s/.test(line[start - 1])) {
-    while (start > 0 && !/\s/.test(line[start - 1])) {
-      start -= 1;
-    }
-  }
-  if (end > start && end < line.length && !/\s/.test(line[end]) && !/\s/.test(line[end - 1])) {
-    while (end < line.length && !/\s/.test(line[end])) {
-      end += 1;
-    }
-  }
-  if (!line.slice(start, end).trim()) {
-    while (start < line.length && /\s/.test(line[start])) {
-      start += 1;
-    }
-    end = start;
-    while (end < line.length && !/\s/.test(line[end])) {
-      end += 1;
-    }
-  }
-
-  const snippet = line.slice(start, end);
-  if (!snippet.trim()) {
-    tapSyncLyricLineEl.appendChild(document.createTextNode(line));
+  const { before, highlight, after } = computeLyricHighlightSlice(line, item.col, item.nextCol);
+  if (!highlight) {
+    tapSyncLyricLineEl.appendChild(document.createTextNode(before));
     return;
   }
 
-  if (start > 0) {
-    tapSyncLyricLineEl.appendChild(document.createTextNode(line.slice(0, start)));
+  if (before) {
+    tapSyncLyricLineEl.appendChild(document.createTextNode(before));
   }
   const mark = document.createElement('mark');
   mark.className = 'tap-sync-lyric-hl';
-  mark.textContent = snippet;
+  mark.textContent = highlight;
   tapSyncLyricLineEl.appendChild(mark);
-  if (end < line.length) {
-    tapSyncLyricLineEl.appendChild(document.createTextNode(line.slice(end)));
+  if (after) {
+    tapSyncLyricLineEl.appendChild(document.createTextNode(after));
   }
 }
 
@@ -1479,6 +1457,7 @@ function syncTapSyncUi() {
   tapSyncLiveBox.hidden = !tapSyncActive;
   btnTapSyncUndo.hidden = !tapSyncActive || tapSyncStampedIds.length === 0;
   btnTapSyncPlay.textContent = engine.isPlaying ? '⏸ Pause' : '▶ Play';
+  btnChordApplyLyrics.hidden = !(parsedSheet.hasLyrics && engine.chords.length > 0);
 
   renderTapSyncQueue();
 
@@ -1513,6 +1492,7 @@ function stopTapSync() {
 }
 
 function renderChordEditorList() {
+  btnChordApplyLyrics.hidden = !(parsedSheet.hasLyrics && engine.chords.length > 0);
   chordEditorList.innerHTML = '';
   if (!engine.chords.length) {
     const p = document.createElement('p');
@@ -1630,7 +1610,12 @@ function stampNextTapSyncChord() {
     engine.removeChordsFrom(Math.max(0, now - 0.05));
     tapSyncPendingOverwrite = false;
   }
-  const added = engine.addChord(item.chord, now);
+  const added = engine.addChord(item.chord, now, {
+    lyric: item.lyric,
+    section: item.section,
+    col: item.col,
+    nextCol: item.nextCol
+  });
   if (added) {
     tapSyncStampedIds.push(added.id);
   }
@@ -1720,6 +1705,20 @@ document.getElementById('btn-chord-load-seq').addEventListener('click', () => {
   refreshParsedSheet({ keepCursor: false });
 });
 
+btnChordApplyLyrics.addEventListener('click', () => {
+  chordEditorError.hidden = true;
+  if (!parsedSheet.hasLyrics || !engine.chords.length) return;
+  const { chords: enriched, matchedCount } = attachSheetLyricsToChords(engine.chords, parsedSheet.items);
+  engine.setChords(enriched);
+  ui.setChordsVisible(true);
+  renderChordEditorList();
+  ui.showToast(
+    matchedCount
+      ? `Lyrics für ${matchedCount} Akkorde zugeordnet – jetzt „Für Band speichern“ klicken`
+      : 'Konnte keine passenden Akkorde im Sheet zuordnen'
+  );
+});
+
 document.getElementById('btn-tap-sync-start').addEventListener('click', () => {
   chordEditorError.hidden = true;
   refreshParsedSheet({ keepCursor: true });
@@ -1793,6 +1792,12 @@ btnSaveBandChords.addEventListener('click', async () => {
   btnSaveBandChords.disabled = true;
   btnSaveBandChords.textContent = 'Speichert…';
   try {
+    if (engine.chords.length > 0 && !engine.chords.some((c) => Boolean(c.lyric)) && parsedSheet.hasLyrics) {
+      const { chords: enriched, matchedCount } = attachSheetLyricsToChords(engine.chords, parsedSheet.items);
+      if (matchedCount > 0) {
+        engine.setChords(enriched);
+      }
+    }
     await libraryService.saveSongChords(engine.bandSongId, engine.chords, currentLoadedSongCollection);
     ui.setChordsVisible(engine.chords.length > 0);
     closeChordEditor();

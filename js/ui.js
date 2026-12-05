@@ -1,4 +1,10 @@
-import { getChordPrompterState, isNoChord, transposeChord } from './chords.js?v=20261205c';
+import {
+  computeLyricHighlightSlice,
+  getChordPrompterState,
+  getLyricTeleprompterState,
+  isNoChord,
+  transposeChord
+} from './chords.js?v=20261205d';
 
 const FIT_MIXER_STORAGE_KEY = 'multitracker:fit-mixer';
 
@@ -71,6 +77,9 @@ export class UIController {
     this.trackRefs = new Map();
     this._rafId = null;
     this._lastAutoClickVisual = null;
+    this._lastLyricKey = '';
+    this._lastLyricLine = '';
+    this._lastStageLyricKey = '';
 
     this.els = {
       loadView: document.getElementById('load-view'),
@@ -92,6 +101,10 @@ export class UIController {
       btnPlayPause: document.getElementById('btn-play-pause'),
       playIcon: document.getElementById('play-icon'),
       playLabel: document.getElementById('play-label'),
+      transportLyrics: document.getElementById('transport-lyrics'),
+      transportLyricsTrack: document.getElementById('transport-lyrics-track'),
+      transportLyricCurrent: document.getElementById('transport-lyric-current'),
+      transportLyricNext: document.getElementById('transport-lyric-next'),
       timeCurrent: document.getElementById('time-current'),
       timeDuration: document.getElementById('time-duration'),
 
@@ -139,6 +152,9 @@ export class UIController {
       stageSectionBadge: document.getElementById('stage-section-badge'),
       stageChordCurrent: document.getElementById('stage-chord-current'),
       stageChordProgressFill: document.getElementById('stage-chord-progress-fill'),
+      stageLyrics: document.getElementById('stage-lyrics'),
+      stageLyricCurrent: document.getElementById('stage-lyric-current'),
+      stageLyricNext: document.getElementById('stage-lyric-next'),
       stageChordNext1: document.getElementById('stage-chord-next-1'),
       stageChordNext2: document.getElementById('stage-chord-next-2'),
       btnStagePlay: document.getElementById('btn-stage-play'),
@@ -600,6 +616,31 @@ export class UIController {
     this._syncChordPrompter(pos);
   }
 
+  _renderHighlightedLyricInto(el, line, col, nextCol, markClass) {
+    if (!el) return;
+    el.textContent = '';
+    const { before, highlight, after } = computeLyricHighlightSlice(line, col, nextCol);
+    if (!highlight) {
+      el.appendChild(document.createTextNode(before));
+      el.scrollLeft = 0;
+      return;
+    }
+
+    if (before) el.appendChild(document.createTextNode(before));
+    const mark = document.createElement('mark');
+    mark.className = markClass;
+    mark.textContent = highlight;
+    el.appendChild(mark);
+    if (after) el.appendChild(document.createTextNode(after));
+
+    if (el.scrollWidth > el.clientWidth + 4) {
+      const targetLeft = Math.max(0, mark.offsetLeft - el.clientWidth * 0.35);
+      el.scrollLeft = targetLeft;
+    } else {
+      el.scrollLeft = 0;
+    }
+  }
+
   _syncChordPrompter(pos) {
     const hasChords = Array.isArray(this.engine.chords) && this.engine.chords.length > 0;
     const canAdminEdit = this.isAdmin && Boolean(this.engine.bandSongId);
@@ -623,9 +664,65 @@ export class UIController {
     if (this.els.btnChordTransReset) this.els.btnChordTransReset.textContent = transLabel;
     if (this.els.btnStageTransReset) this.els.btnStageTransReset.textContent = transLabel;
 
-    if (!hasChords && !this.els.chordStageDialog?.open) return;
+    if (!hasChords && !this.els.chordStageDialog?.open) {
+      if (this.els.transportLyrics) this.els.transportLyrics.hidden = true;
+      this._lastLyricKey = '';
+      this._lastLyricLine = '';
+      return;
+    }
 
     const state = getChordPrompterState(this.engine.chords, pos, this.engine.duration);
+    const lyricState = hasChords
+      ? getLyricTeleprompterState(this.engine.chords, state.currentIndex)
+      : { hasLyrics: false, currentLine: '', nextLine: '', section: '', col: 0, nextCol: 0 };
+
+    const showTransportLyrics = Boolean(hasChords && this.chordsVisible && lyricState.hasLyrics);
+    if (this.els.transportLyrics) {
+      this.els.transportLyrics.hidden = !showTransportLyrics;
+    }
+
+    const lyricKey = `${state.currentIndex}|${lyricState.currentLine}|${lyricState.nextLine}|${lyricState.section}|${lyricState.col}|${lyricState.nextCol}`;
+    if (showTransportLyrics && lyricKey !== this._lastLyricKey) {
+      const lineChanged =
+        lyricState.currentLine !== this._lastLyricLine &&
+        Boolean(this._lastLyricLine || lyricState.currentLine);
+      this._lastLyricKey = lyricKey;
+      this._lastLyricLine = lyricState.currentLine;
+
+      if (this.els.transportLyricCurrent) {
+        if (lyricState.currentLine) {
+          this.els.transportLyricCurrent.classList.remove('is-instrumental');
+          this._renderHighlightedLyricInto(
+            this.els.transportLyricCurrent,
+            lyricState.currentLine,
+            lyricState.col,
+            lyricState.nextCol,
+            'transport-lyric-hl'
+          );
+        } else {
+          this.els.transportLyricCurrent.classList.add('is-instrumental');
+          this.els.transportLyricCurrent.textContent = lyricState.section
+            ? `[${lyricState.section}]`
+            : '♪ Instrumental';
+          this.els.transportLyricCurrent.scrollLeft = 0;
+        }
+      }
+
+      if (this.els.transportLyricNext) {
+        this.els.transportLyricNext.textContent = lyricState.nextLine ? `→ ${lyricState.nextLine}` : '';
+      }
+
+      if (lineChanged && this.els.transportLyricsTrack) {
+        const trackEl = this.els.transportLyricsTrack;
+        trackEl.classList.remove('is-scrolling-up');
+        void trackEl.offsetWidth;
+        trackEl.classList.add('is-scrolling-up');
+      }
+    } else if (!showTransportLyrics) {
+      this._lastLyricKey = '';
+      this._lastLyricLine = '';
+    }
+
     const fmt = (entry) => {
       if (!entry) return { text: '—', empty: true, nc: false };
       const transposed = transposeChord(entry.chord, transpose);
@@ -670,8 +767,9 @@ export class UIController {
           if (m.time <= pos + 0.05) activeMarker = m;
           else break;
         }
-        this.els.stageSectionBadge.hidden = !activeMarker;
-        this.els.stageSectionBadge.textContent = activeMarker?.label || '';
+        const badgeLabel = activeMarker?.label || lyricState.section || '';
+        this.els.stageSectionBadge.hidden = !badgeLabel;
+        this.els.stageSectionBadge.textContent = badgeLabel;
       }
       if (this.els.stageChordCurrent) {
         this.els.stageChordCurrent.textContent = cur.text;
@@ -681,6 +779,32 @@ export class UIController {
         this.els.stageChordProgressFill.style.width = pct;
         this.els.stageChordProgressFill.classList.toggle('is-imminent', imminent);
       }
+      if (this.els.stageLyrics) {
+        this.els.stageLyrics.hidden = !lyricState.hasLyrics;
+        if (lyricState.hasLyrics && lyricKey !== this._lastStageLyricKey) {
+          this._lastStageLyricKey = lyricKey;
+          if (this.els.stageLyricCurrent) {
+            if (lyricState.currentLine) {
+              this.els.stageLyricCurrent.classList.remove('is-instrumental');
+              this._renderHighlightedLyricInto(
+                this.els.stageLyricCurrent,
+                lyricState.currentLine,
+                lyricState.col,
+                lyricState.nextCol,
+                'transport-lyric-hl'
+              );
+            } else {
+              this.els.stageLyricCurrent.classList.add('is-instrumental');
+              this.els.stageLyricCurrent.textContent = lyricState.section
+                ? `[${lyricState.section}]`
+                : '♪ Instrumental';
+            }
+          }
+          if (this.els.stageLyricNext) {
+            this.els.stageLyricNext.textContent = lyricState.nextLine ? `→ ${lyricState.nextLine}` : '';
+          }
+        }
+      }
       if (this.els.stageChordNext1) {
         this.els.stageChordNext1.textContent = n1.text;
         this.els.stageChordNext1.classList.toggle('is-no-chord', n1.nc || n1.empty);
@@ -689,6 +813,8 @@ export class UIController {
         this.els.stageChordNext2.textContent = n2.text;
         this.els.stageChordNext2.classList.toggle('is-no-chord', n2.nc || n2.empty);
       }
+    } else {
+      this._lastStageLyricKey = '';
     }
   }
 
@@ -788,6 +914,10 @@ export class UIController {
     this.els.btnDeleteClickCue.disabled = true;
 
     this.chordsVisible = true;
+    this._lastLyricKey = '';
+    this._lastLyricLine = '';
+    this._lastStageLyricKey = '';
+    if (this.els.transportLyrics) this.els.transportLyrics.hidden = true;
     if (this.els.chordPrompter) this.els.chordPrompter.hidden = true;
     if (this.els.btnToggleChords) {
       this.els.btnToggleChords.hidden = true;
