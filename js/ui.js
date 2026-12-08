@@ -5,7 +5,7 @@ import {
   isNoChord,
   normalizeAiLyricTimeline,
   transposeChord
-} from './chords.js?v=20261208g';
+} from './chords.js?v=20261208h';
 
 const FIT_MIXER_STORAGE_KEY = 'multitracker:fit-mixer';
 
@@ -143,6 +143,7 @@ export class UIController {
       chordNext2: document.getElementById('chord-next-2'),
       btnChordTransReset: document.getElementById('btn-chord-trans-reset'),
       btnChordEdit: document.getElementById('btn-chord-edit'),
+      btnChordEditorToolbar: document.getElementById('btn-chord-editor-toolbar'),
       btnToggleChords: document.getElementById('btn-toggle-chords'),
 
       chordStageDialog: document.getElementById('chord-stage-dialog'),
@@ -667,6 +668,9 @@ export class UIController {
     if (this.els.btnChordEdit) {
       this.els.btnChordEdit.hidden = !canAdminEdit;
     }
+    if (this.els.btnChordEditorToolbar) {
+      this.els.btnChordEditorToolbar.hidden = !canAdminEdit;
+    }
     if (this.els.btnToggleChords) {
       this.els.btnToggleChords.hidden = !(hasAnyTimedData || canAdminEdit);
       this.els.btnToggleChords.setAttribute(
@@ -893,6 +897,7 @@ export class UIController {
       this.els.btnToggleChords.setAttribute('aria-pressed', 'false');
     }
     if (this.els.btnChordEdit) this.els.btnChordEdit.hidden = true;
+    if (this.els.btnChordEditorToolbar) this.els.btnChordEditorToolbar.hidden = true;
     if (this.els.chordStageDialog?.open) this.els.chordStageDialog.close();
   }
 

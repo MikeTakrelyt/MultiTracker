@@ -7,7 +7,7 @@ import {
   runWithConcurrency
 } from './audio-cache.js?v=20261204c';
 import { detectBpmFromTracks, roundBpm } from './bpm-detector.js?v=20261203c';
-import { normalizeAiLyricTimeline, normalizeChords } from './chords.js?v=20261208g';
+import { normalizeAiLyricTimeline, normalizeChords } from './chords.js?v=20261208h';
 import { auth, extractR2StemLocation, resolveProtectedStemUrl } from './firebase-config.js?v=20261204c';
 import { computeSongId, loadMix, saveMix } from './storage.js?v=20261203c';
 import {
@@ -360,6 +360,7 @@ export class AudioEngine extends EventTarget {
         defaultClickCues: options.defaultClickCues || null,
         defaultBpm: typeof options.defaultBpm === 'number' ? options.defaultBpm : null,
         bandPresets: Array.isArray(options.bandPresets) ? options.bandPresets : [],
+        defaultChords: Array.isArray(options.defaultChords) ? options.defaultChords : null,
         cacheSource: 'memory'
       });
     }

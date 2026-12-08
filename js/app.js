@@ -5,7 +5,7 @@ import {
   isSongCached,
   syncDiskCacheIndex
 } from './audio-cache.js?v=20261204c';
-import { AudioEngine } from './audio-engine.js?v=20261208g';
+import { AudioEngine } from './audio-engine.js?v=20261208h';
 import { AuthService } from './auth.js?v=20261204c';
 import {
   alignSheetChordsToDetected,
@@ -15,11 +15,11 @@ import {
   extractLyricLinesFromSheet,
   parseChordSheet,
   transposeChordSheet
-} from './chords.js?v=20261208g';
+} from './chords.js?v=20261208h';
 import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, auth, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261204c';
-import { LibraryService } from './library.js?v=20261208g';
+import { LibraryService } from './library.js?v=20261208h';
 import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261203c';
-import { UIController, formatTime } from './ui.js?v=20261208g';
+import { UIController, formatTime } from './ui.js?v=20261208h';
 import { WaveformView } from './waveform.js?v=20261205a';
 
 const engine = new AudioEngine();
@@ -1298,6 +1298,7 @@ const CHORD_SHEET_STORAGE_PREFIX = 'multitracker:chord-sheet:';
 const AI_LYRICS_STORAGE_PREFIX = 'multitracker:ai-lyrics:';
 const VOCAL_STEM_HINT_REGEX = /hauptstimme|lead\s*voc|vocals?|gesang|stimme|voice|sing/i;
 const btnChordEdit = document.getElementById('btn-chord-edit');
+const btnChordEditorToolbar = document.getElementById('btn-chord-editor-toolbar');
 const aiLyricsSection = document.getElementById('ai-lyrics-section');
 const aiVocalStemSelect = document.getElementById('ai-vocal-stem-select');
 const btnAiAlignLyrics = document.getElementById('btn-ai-align-lyrics');
@@ -1706,6 +1707,7 @@ function closeChordEditor() {
   chordEditorPanel.hidden = true;
   playerView.classList.remove('has-chord-editor');
   btnChordEdit.setAttribute('aria-expanded', 'false');
+  btnChordEditorToolbar?.setAttribute('aria-expanded', 'false');
 }
 
 function openChordEditor() {
@@ -1724,6 +1726,7 @@ function openChordEditor() {
   chordEditorPanel.hidden = false;
   playerView.classList.add('has-chord-editor');
   btnChordEdit.setAttribute('aria-expanded', 'true');
+  btnChordEditorToolbar?.setAttribute('aria-expanded', 'true');
   ui.setChordsVisible(true);
   refreshParsedSheet({ keepCursor: false });
   renderChordEditorList();
@@ -1790,6 +1793,10 @@ document.getElementById('btn-chord-hide').addEventListener('click', () => {
 });
 
 btnChordEdit.addEventListener('click', () => {
+  if (chordEditorOpen) closeChordEditor();
+  else openChordEditor();
+});
+btnChordEditorToolbar?.addEventListener('click', () => {
   if (chordEditorOpen) closeChordEditor();
   else openChordEditor();
 });
