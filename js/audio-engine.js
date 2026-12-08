@@ -7,7 +7,7 @@ import {
   runWithConcurrency
 } from './audio-cache.js?v=20261204c';
 import { detectBpmFromTracks, roundBpm } from './bpm-detector.js?v=20261203c';
-import { normalizeAiLyricTimeline, normalizeChords } from './chords.js?v=20261208i';
+import { normalizeAiLyricTimeline, normalizeChords } from './chords.js?v=20261208j';
 import { auth, extractR2StemLocation, resolveProtectedStemUrl } from './firebase-config.js?v=20261204c';
 import { computeSongId, loadMix, saveMix } from './storage.js?v=20261203c';
 import {
@@ -1275,104 +1275,6 @@ export class AudioEngine extends EventTarget {
     this.aiLyricsOffset = next;
     this.dispatchEvent(new CustomEvent('statechange'));
     return this.aiLyricsOffset;
-  }
-
-  /**
-   * Renders a mono 16-bit PCM WAV mix of harmonic stems (excluding click, drums, and vocals)
-   * capped below 24.5 MB so Klang.io receives clean chord harmony even across multiple stems.
-   * @param {{ targetSampleRate?: number }} [options]
-   * @returns {Promise<{ blob: Blob, trackNames: Array<string>, sampleRate: number, duration: number }>}
-   */
-  async renderHarmonyMixWav({ targetSampleRate = 16000 } = {}) {
-    const decoded = (this.tracks || []).filter((t) => t?.buffer && !t.isClick);
-    if (!decoded.length) {
-      throw new Error('Keine dekodierten Audiospuren für den Harmonie-Mix vorhanden.');
-    }
-
-    const NON_HARMONIC_REGEX =
-      /\b(click|metronom|count|cue|guide|talkback|drums?|schlagzeug|kick|snare|hi[-_\s]?hat|toms?|cymbals?|overhead|oh|perc|percussion|shaker|tambourine|vox|vocal|vocals|gesang|stimme|hauptstimme|lead\s*voc|backing\s*voc|bv|choir|chor)\b/i;
-    const DRUM_CLICK_REGEX =
-      /\b(click|metronom|count|cue|guide|talkback|drums?|schlagzeug|kick|snare|hi[-_\s]?hat|toms?|cymbals?|overhead|oh|perc|percussion|shaker|tambourine)\b/i;
-
-    let selected = decoded.filter((t) => !NON_HARMONIC_REGEX.test(t.name || ''));
-    if (!selected.length) {
-      selected = decoded.filter((t) => !DRUM_CLICK_REGEX.test(t.name || ''));
-    }
-    if (!selected.length) {
-      selected = decoded;
-    }
-
-    const maxBufDur = Math.max(...selected.map((t) => t.buffer?.duration || t.duration || 0));
-    const totalDur = Math.max(0.1, Number(this.duration) || maxBufDur);
-    const maxBytes = 24.5 * 1024 * 1024;
-    let sampleRate = Math.max(8000, Math.trunc(Number(targetSampleRate) || 16000));
-    if (44 + Math.ceil(totalDur * sampleRate) * 2 > maxBytes) {
-      sampleRate = Math.max(8000, Math.floor((maxBytes - 44) / (2 * totalDur)));
-    }
-
-    const frameCount = Math.max(1, Math.ceil(totalDur * sampleRate));
-    const OfflineCtx = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-    if (!OfflineCtx) {
-      throw new Error('OfflineAudioContext wird von diesem Browser nicht unterstützt.');
-    }
-
-    const offline = new OfflineCtx(1, frameCount, sampleRate);
-    const gainScale = 1 / Math.sqrt(selected.length);
-    for (const track of selected) {
-      const src = offline.createBufferSource();
-      src.buffer = track.buffer;
-      const gain = offline.createGain();
-      gain.gain.value = gainScale;
-      src.connect(gain);
-      gain.connect(offline.destination);
-      src.start(0);
-    }
-
-    const rendered = await offline.startRendering();
-    const channelData = rendered.getChannelData(0);
-
-    let peak = 0;
-    for (let i = 0; i < channelData.length; i += 1) {
-      const abs = Math.abs(channelData[i]);
-      if (abs > peak) peak = abs;
-    }
-    const norm = peak > 0.0001 ? 0.92 / peak : 1;
-
-    const wavBuffer = new ArrayBuffer(44 + channelData.length * 2);
-    const view = new DataView(wavBuffer);
-    const writeAscii = (offset, str) => {
-      for (let i = 0; i < str.length; i += 1) {
-        view.setUint8(offset + i, str.charCodeAt(i));
-      }
-    };
-
-    writeAscii(0, 'RIFF');
-    view.setUint32(4, 36 + channelData.length * 2, true);
-    writeAscii(8, 'WAVE');
-    writeAscii(12, 'fmt ');
-    view.setUint32(16, 16, true); // PCM chunk size
-    view.setUint16(20, 1, true); // PCM format
-    view.setUint16(22, 1, true); // mono
-    view.setUint32(24, sampleRate, true);
-    view.setUint32(28, sampleRate * 2, true); // byte rate
-    view.setUint16(32, 2, true); // block align
-    view.setUint16(34, 16, true); // bits per sample
-    writeAscii(36, 'data');
-    view.setUint32(40, channelData.length * 2, true);
-
-    let byteOffset = 44;
-    for (let i = 0; i < channelData.length; i += 1) {
-      const s = Math.max(-1, Math.min(1, channelData[i] * norm));
-      view.setInt16(byteOffset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
-      byteOffset += 2;
-    }
-
-    return {
-      blob: new Blob([wavBuffer], { type: 'audio/wav' }),
-      trackNames: selected.map((t) => t.name || 'Spur'),
-      sampleRate,
-      duration: totalDur
-    };
   }
 
   addClickCue(state, time = this.getCurrentTime()) {
