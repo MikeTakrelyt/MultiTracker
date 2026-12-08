@@ -79,10 +79,6 @@ export class UIController {
     this._lastAutoClickVisual = null;
     this._lyricTimelineSig = '';
     this._lyricTimeline = [];
-    this._transportLyricRows = [];
-    this._stageLyricRows = [];
-    this._lastTransportActiveLyricIdx = -2;
-    this._lastStageActiveLyricIdx = -2;
 
     this.els = {
       loadView: document.getElementById('load-view'),
@@ -628,12 +624,8 @@ export class UIController {
 
     this._lyricTimelineSig = sig;
     this._lyricTimeline = buildLyricTimeline(chords, this.engine.duration);
-    this._lastTransportActiveLyricIdx = -2;
-    this._lastStageActiveLyricIdx = -2;
-    this._transportLyricRows = [];
-    this._stageLyricRows = [];
 
-    const buildRollRows = (rollEl, rowClass, outList) => {
+    const buildRollRows = (rollEl, rowClass) => {
       if (!rollEl) return;
       rollEl.textContent = '';
       rollEl.style.transform = '';
@@ -643,28 +635,18 @@ export class UIController {
         if (cue.isInstrumental) div.classList.add('is-instrumental');
         div.textContent = cue.text;
         rollEl.appendChild(div);
-        outList.push(div);
       }
     };
 
-    buildRollRows(this.els.transportLyricsRoll, 'transport-lyric-row', this._transportLyricRows);
-    buildRollRows(this.els.stageLyricsRoll, 'stage-lyric-row', this._stageLyricRows);
+    buildRollRows(this.els.transportLyricsRoll, 'transport-lyric-row');
+    buildRollRows(this.els.stageLyricsRoll, 'stage-lyric-row');
     return this._lyricTimeline;
   }
 
-  _applyLyricRollState(rollEl, rows, activeIdx, floatIdx, rowHeight, centerOffset, prevActiveIdx) {
-    if (rollEl) {
-      const y = Math.round((centerOffset - floatIdx * rowHeight) * 10) / 10;
-      rollEl.style.transform = `translate3d(0, ${y}px, 0)`;
-    }
-    if (activeIdx !== prevActiveIdx && Array.isArray(rows)) {
-      for (let i = 0; i < rows.length; i += 1) {
-        const row = rows[i];
-        row.classList.toggle('is-active', i === activeIdx);
-        row.classList.toggle('is-past', activeIdx >= 0 && i < activeIdx);
-      }
-    }
-    return activeIdx;
+  _applyLyricRollTransform(rollEl, floatIdx, rowHeight, centerOffset) {
+    if (!rollEl) return;
+    const y = Math.round((centerOffset - floatIdx * rowHeight) * 10) / 10;
+    rollEl.style.transform = `translate3d(0, ${y}px, 0)`;
   }
 
   _syncChordPrompter(pos) {
@@ -707,15 +689,7 @@ export class UIController {
       this.els.transportLyrics.hidden = !showTransportLyrics;
     }
     if (showTransportLyrics) {
-      this._lastTransportActiveLyricIdx = this._applyLyricRollState(
-        this.els.transportLyricsRoll,
-        this._transportLyricRows,
-        scrollState.activeIndex,
-        scrollState.floatIndex,
-        20,
-        20,
-        this._lastTransportActiveLyricIdx
-      );
+      this._applyLyricRollTransform(this.els.transportLyricsRoll, scrollState.floatIndex, 20, 20);
     }
 
     const fmt = (entry) => {
@@ -781,15 +755,7 @@ export class UIController {
       if (this.els.stageLyrics) {
         this.els.stageLyrics.hidden = !hasLyrics;
         if (hasLyrics) {
-          this._lastStageActiveLyricIdx = this._applyLyricRollState(
-            this.els.stageLyricsRoll,
-            this._stageLyricRows,
-            scrollState.activeIndex,
-            scrollState.floatIndex,
-            34,
-            34,
-            this._lastStageActiveLyricIdx
-          );
+          this._applyLyricRollTransform(this.els.stageLyricsRoll, scrollState.floatIndex, 34, 34);
         }
       }
       if (this.els.stageChordNext1) {
@@ -901,10 +867,6 @@ export class UIController {
     this.chordsVisible = true;
     this._lyricTimelineSig = '';
     this._lyricTimeline = [];
-    this._transportLyricRows = [];
-    this._stageLyricRows = [];
-    this._lastTransportActiveLyricIdx = -2;
-    this._lastStageActiveLyricIdx = -2;
     if (this.els.transportLyrics) this.els.transportLyrics.hidden = true;
     if (this.els.transportLyricsRoll) {
       this.els.transportLyricsRoll.textContent = '';

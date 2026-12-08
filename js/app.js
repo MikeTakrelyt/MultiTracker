@@ -11,14 +11,13 @@ import {
   attachSheetLyricsToChords,
   buildUgSearchUrl,
   cleanChordSheet,
-  computeLyricHighlightSlice,
   parseChordSheet,
   transposeChordSheet
 } from './chords.js?v=20261208c';
 import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261204c';
 import { LibraryService } from './library.js?v=20261208c';
 import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261203c';
-import { UIController, formatTime } from './ui.js?v=20261208c';
+import { UIController, formatTime } from './ui.js?v=20261208d';
 import { WaveformView } from './waveform.js?v=20261205a';
 
 const engine = new AudioEngine();
@@ -1348,22 +1347,7 @@ function renderTapSyncLyric(item) {
   }
 
   tapSyncLyricLineEl.hidden = false;
-  const { before, highlight, after } = computeLyricHighlightSlice(line, item.col, item.nextCol);
-  if (!highlight) {
-    tapSyncLyricLineEl.appendChild(document.createTextNode(before));
-    return;
-  }
-
-  if (before) {
-    tapSyncLyricLineEl.appendChild(document.createTextNode(before));
-  }
-  const mark = document.createElement('mark');
-  mark.className = 'tap-sync-lyric-hl';
-  mark.textContent = highlight;
-  tapSyncLyricLineEl.appendChild(mark);
-  if (after) {
-    tapSyncLyricLineEl.appendChild(document.createTextNode(after));
-  }
+  tapSyncLyricLineEl.textContent = line;
 }
 
 function renderTapSyncQueue() {

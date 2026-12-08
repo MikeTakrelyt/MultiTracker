@@ -781,21 +781,9 @@ body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: 0.82rem;
+  font-size: 0.85rem;
   font-weight: 500;
-  color: var(--text-secondary);
-  transition: color 180ms ease, opacity 180ms ease;
-}
-
-.transport-lyric-row.is-active {
-  color: #f8fafc;
-  font-weight: 700;
-  font-size: 0.88rem;
-}
-
-.transport-lyric-row.is-past {
-  color: var(--text-muted);
-  opacity: 0.68;
+  color: var(--text-primary);
 }
 
 .transport-lyric-row.is-instrumental {
@@ -1127,21 +1115,9 @@ body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: clamp(0.95rem, 2.2vw, 1.28rem);
-  font-weight: 500;
-  color: var(--text-secondary);
-  transition: color 180ms ease, opacity 180ms ease;
-}
-
-.stage-lyric-row.is-active {
-  color: #f8fafc;
-  font-weight: 800;
-  font-size: clamp(1.1rem, 2.6vw, 1.55rem);
-}
-
-.stage-lyric-row.is-past {
-  color: var(--text-muted);
-  opacity: 0.65;
+  font-size: clamp(1rem, 2.4vw, 1.38rem);
+  font-weight: 600;
+  color: var(--text-primary);
 }
 
 .stage-lyric-row.is-instrumental {
@@ -1357,15 +1333,7 @@ body {
   border: 1px solid var(--border-subtle);
   font-size: 0.84rem;
   line-height: 1.35;
-  color: var(--text-secondary);
-}
-
-.tap-sync-lyric-hl {
-  background: rgba(56, 189, 248, 0.24);
-  color: #f8fafc;
-  padding: 1px 4px;
-  border-radius: 4px;
-  font-weight: 700;
+  color: var(--text-primary);
 }
 
 .tap-sync-footer {
