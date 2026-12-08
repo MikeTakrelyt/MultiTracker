@@ -1255,6 +1255,17 @@ body {
   border: 1px solid var(--border-subtle);
 }
 
+.chord-sheet-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.chord-sheet-transpose {
+  margin-inline-start: auto;
+}
+
 .chord-sheet-textarea {
   white-space: pre;
   overflow-x: auto;
@@ -2616,7 +2627,18 @@ dialog.modal-dialog::backdrop {
   font-variant-numeric: tabular-nums;
 }
 
-.textarea-input.chord-sheet-textarea {
+.textarea-input.chord-sheet-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.chord-sheet-transpose {
+  margin-inline-start: auto;
+}
+
+.chord-sheet-textarea {
   white-space: pre;
   overflow-x: auto;
   line-height: 1.45;

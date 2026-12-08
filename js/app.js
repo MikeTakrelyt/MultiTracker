@@ -5,13 +5,20 @@ import {
   isSongCached,
   syncDiskCacheIndex
 } from './audio-cache.js?v=20261204c';
-import { AudioEngine } from './audio-engine.js?v=20261208a';
+import { AudioEngine } from './audio-engine.js?v=20261208b';
 import { AuthService } from './auth.js?v=20261204c';
-import { attachSheetLyricsToChords, computeLyricHighlightSlice, parseChordSheet } from './chords.js?v=20261208a';
+import {
+  attachSheetLyricsToChords,
+  buildUgSearchUrl,
+  cleanChordSheet,
+  computeLyricHighlightSlice,
+  parseChordSheet,
+  transposeChordSheet
+} from './chords.js?v=20261208b';
 import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261204c';
-import { LibraryService } from './library.js?v=20261208a';
+import { LibraryService } from './library.js?v=20261208b';
 import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261203c';
-import { UIController, formatTime } from './ui.js?v=20261208a';
+import { UIController, formatTime } from './ui.js?v=20261208b';
 import { WaveformView } from './waveform.js?v=20261205a';
 
 const engine = new AudioEngine();
@@ -1718,6 +1725,55 @@ btnChordApplyLyrics.addEventListener('click', () => {
       : 'Konnte keine passenden Akkorde im Sheet zuordnen'
   );
 });
+
+document.getElementById('btn-chord-search-ug').addEventListener('click', () => {
+  const url = buildUgSearchUrl(engine.songTitle || '');
+  window.open(url, '_blank', 'noopener,noreferrer');
+});
+
+document.getElementById('btn-chord-clean-sheet').addEventListener('click', () => {
+  chordEditorError.hidden = true;
+  if (!chordSeqInput.value.trim()) {
+    ui.showToast('Bitte zuerst ein Chord-Sheet einfügen');
+    chordSeqInput.focus();
+    return;
+  }
+  const { text, stats } = cleanChordSheet(chordSeqInput.value);
+  chordSeqInput.value = text;
+  saveChordSheetLocally(engine.songId, text);
+  refreshParsedSheet({ keepCursor: false });
+
+  const notes = [];
+  if (stats.capo) {
+    notes.push(`Capo ${stats.capo} erkannt (Tipp: ${stats.capo}× „Sheet +“)`);
+  }
+  if (stats.convertedGermanH) {
+    notes.push('H→B / B→Bb konvertiert');
+  }
+  if (stats.normalizedChords > 0 && !stats.convertedGermanH) {
+    notes.push(`${stats.normalizedChords} Akkorde normiert`);
+  }
+  if (stats.removedNoiseLines > 0) {
+    notes.push(`${stats.removedNoiseLines} Störzeilen entfernt`);
+  }
+  ui.showToast(notes.length ? notes.join(' • ') : 'Sheet für Monospace bereinigt');
+});
+
+function transposeSheetInput(delta) {
+  chordEditorError.hidden = true;
+  if (!chordSeqInput.value.trim()) {
+    chordSeqInput.focus();
+    return;
+  }
+  const nextText = transposeChordSheet(chordSeqInput.value, delta);
+  chordSeqInput.value = nextText;
+  saveChordSheetLocally(engine.songId, nextText);
+  refreshParsedSheet({ keepCursor: true });
+  ui.showToast(`Sheet um ${delta > 0 ? '+1' : '−1'} Halbton transponiert`);
+}
+
+document.getElementById('btn-sheet-trans-down').addEventListener('click', () => transposeSheetInput(-1));
+document.getElementById('btn-sheet-trans-up').addEventListener('click', () => transposeSheetInput(1));
 
 document.getElementById('btn-tap-sync-start').addEventListener('click', () => {
   chordEditorError.hidden = true;

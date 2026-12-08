@@ -7,7 +7,7 @@ import {
   runWithConcurrency
 } from './audio-cache.js?v=20261204c';
 import { detectBpmFromTracks, roundBpm } from './bpm-detector.js?v=20261203c';
-import { normalizeChords } from './chords.js?v=20261208a';
+import { normalizeChords } from './chords.js?v=20261208b';
 import { auth, resolveProtectedStemUrl } from './firebase-config.js?v=20261204c';
 import { computeSongId, loadMix, saveMix } from './storage.js?v=20261203c';
 import {

@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#0b0e14">
   <title>MultiTracker – Web Audio Stem Player</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e14'/%3E%3Crect x='12' y='18' width='8' height='28' rx='3' fill='%2338bdf8'/%3E%3Crect x='28' y='10' width='8' height='44' rx='3' fill='%2322c55e'/%3E%3Crect x='44' y='24' width='8' height='22' rx='3' fill='%23f59e0b'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./css/styles.css?v=20261208a">
-  <script type="module" src="./js/app.js?v=20261208a"></script>
+  <link rel="stylesheet" href="./css/styles.css?v=20261208b">
+  <script type="module" src="./js/app.js?v=20261208b"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -576,6 +576,14 @@
           <div class="chord-editor-panel-body">
             <div class="chord-editor-section">
               <label for="chord-seq-input" class="field-label">1. Akkord-/Lyrics-Sheet oder Akkordfolge einfügen</label>
+              <div class="chord-sheet-tools">
+                <button type="button" id="btn-chord-search-ug" class="btn btn-secondary btn-sm" title="Aktuellen Song auf Ultimate Guitar nach Chords durchsuchen">🔍 UG suchen</button>
+                <button type="button" id="btn-chord-clean-sheet" class="btn btn-secondary btn-sm" title="Tabs, UG-Ballast entfernen und deutsche Akkorde (H/Fis/Es) internationalisieren">✨ Bereinigen</button>
+                <div class="chord-transpose-group chord-sheet-transpose" role="group" aria-label="Sheet-Akkorde transponieren">
+                  <button type="button" id="btn-sheet-trans-down" class="btn btn-sm btn-ghost" title="Alle Akkorde im Sheet 1 Halbton tiefer">Sheet −</button>
+                  <button type="button" id="btn-sheet-trans-up" class="btn btn-sm btn-ghost" title="Alle Akkorde im Sheet 1 Halbton höher">Sheet +</button>
+                </div>
+              </div>
               <textarea
                 id="chord-seq-input"
                 class="textarea-input mono chord-sheet-textarea"

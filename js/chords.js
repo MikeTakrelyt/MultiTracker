@@ -29,12 +29,36 @@ const NOTE_TO_INDEX = {
 };
 
 const NO_CHORD_REGEX = /^(n\.?\s*c\.?|pause|break|rest|-|—|x)$/i;
-const CHORD_TOKEN_REGEX =
-  /^[A-G](?:#|b)?(?:(?:maj|min|dim|aug|sus|add|m|M|\+|°|ø)?(?:2|4|5|6|7|9|11|13|6\/9|maj7|maj9|maj11|maj13|min7|min9|min11|m7|m9|m11|dim7|aug7|sus2|sus4|add2|add4|add9|add11|add13|b5|#5|b9|#9|#11|b13|no3|no5|omit3|omit5|\((?:add|sus|no|omit|[#b])?\d+(?:,(?:[#b])?\d+)*\))*)(?:\/[A-G](?:#|b)?)?$/;
+const CHORD_SUFFIX_PATTERN =
+  '(?:(?:maj|min|dim|aug|sus|add|m|M|\\+|°|ø)?(?:2|4|5|6|7|9|11|13|6\\/9|maj7|maj9|maj11|maj13|min7|min9|min11|m7|m9|m11|dim7|aug7|sus2|sus4|add2|add4|add9|add11|add13|b5|#5|b9|#9|#11|b13|no3|no5|omit3|omit5|\\((?:add|sus|no|omit|[#b])?\\d+(?:,(?:[#b])?\\d+)*\\))*)';
+const CHORD_TOKEN_REGEX = new RegExp(
+  `^[A-G](?:#|b)?${CHORD_SUFFIX_PATTERN}(?:\\/[A-G](?:#|b)?)?$`
+);
+const GERMAN_CHORD_TOKEN_REGEX = new RegExp(
+  `^(Cis|Dis|Fis|Gis|Ais|Des|Es|Ges|As|[A-GH](?:#|b)?)(${CHORD_SUFFIX_PATTERN})(?:\\/(Cis|Dis|Fis|Gis|Ais|Des|Es|Ges|As|[A-GH](?:#|b)?))?$`
+);
+const GERMAN_ROOT_MAP = {
+  Cis: 'C#',
+  Dis: 'D#',
+  Fis: 'F#',
+  Gis: 'G#',
+  Ais: 'A#',
+  Des: 'Db',
+  Es: 'Eb',
+  Ges: 'Gb',
+  As: 'Ab'
+};
 const BAR_OR_DECOR_REGEX = /^(\|+|:?\||\|:?|\/|%|\(\d+x\)|\(x\d+\)|x\d+|\d+x)$/i;
 const COLON_SECTION_REGEX =
   /^\s*((?:intro|verse|pre-?chorus|chorus|refrain|bridge|solo|outro|interlude|coda|ending|breakdown|tag|instrumental|hook)\b[^:]{0,30}):\s*$/i;
 const LOWERCASE_PROSE_REGEX = /^[a-zäöüß'’]{3,}$/;
+const CAPO_LINE_REGEX =
+  /^\s*capo\s*[:\-]?\s*(?:on\s+)?(?:fret\s+)?(\d{1,2})(?:st|nd|rd|th)?(?:\s+fret)?\s*$/i;
+const TAB_LINE_REGEX = /^\s*[eBGDAEabgd]\|[-0-9hpb\/\\~x()^s*|\s]{4,}$/;
+const UG_META_LINE_REGEX =
+  /^\s*(?:tuning|difficulty|key|author|strumming(?:\s+pattern)?|chords\s+used|tempo|bpm|time\s+signature)\s*[:\-].*$/i;
+const DIAGRAM_LINE_REGEX = /^\s*[A-GH][#b]?[^\s]{0,10}\s*[:=]?\s*[xXoO0-9]{6}(?:\s|$)/;
+const TUNING_STRING_HEADER_REGEX = /^\s*(?:[eBGDAE]\s+){5}[eBGDAE]\s*$/;
 
 /**
  * Checks whether a chord token represents "No Chord" / pause.
@@ -528,4 +552,257 @@ export function getChordPrompterState(chords, currentTime, duration = 0) {
     progress,
     timeToNext
   };
+}
+
+/**
+ * Builds an Ultimate Guitar chords search URL (`type=300`) from the loaded song title,
+ * stripping leading track numbers, file extensions, and common backing/stem labels.
+ * @param {string} songTitle
+ * @returns {string}
+ */
+export function buildUgSearchUrl(songTitle) {
+  const cleaned = String(songTitle || '')
+    .replace(/_/g, ' ')
+    .replace(/\.(mp3|wav|m4a|flac|ogg)$/i, '')
+    .replace(/^\d{1,3}[\s.\-–—]+/, '')
+    .replace(/\s*\((?:backing|click|stems?|multitrack|karaoke|instrumental|live|demo|version|v\d+)[^)]*\)/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!cleaned) {
+    return 'https://www.ultimate-guitar.com/';
+  }
+  return `https://www.ultimate-guitar.com/search.php?search_type=title&type=300&value=${encodeURIComponent(cleaned)}`;
+}
+
+function mapGermanRootOrBass(token, convertHToB) {
+  if (!token) return '';
+  if (GERMAN_ROOT_MAP[token]) return GERMAN_ROOT_MAP[token];
+  if (convertHToB) {
+    if (token === 'B') return 'Bb';
+    if (token === 'H') return 'B';
+  }
+  return token;
+}
+
+function normalizeGermanToken(raw, { convertHToB = false } = {}) {
+  const cleaned = String(raw || '')
+    .replace(/\u266f/g, '#')
+    .replace(/\u266d/g, 'b')
+    .replace(/\u0394/g, 'maj')
+    .trim();
+  if (!cleaned) return { valid: false, chord: '', hasGermanH: false };
+  if (isNoChord(cleaned)) return { valid: true, chord: NO_CHORD_LABEL, hasGermanH: false };
+
+  const match = cleaned.match(GERMAN_CHORD_TOKEN_REGEX);
+  if (!match) return { valid: false, chord: '', hasGermanH: false };
+
+  const [, root, suffix, bass] = match;
+  const hasGermanH = root === 'H' || bass === 'H';
+  const normRoot = mapGermanRootOrBass(root, convertHToB);
+  const normBass = bass ? mapGermanRootOrBass(bass, convertHToB) : '';
+  const chord = `${normRoot}${suffix}${normBass ? `/${normBass}` : ''}`.slice(0, 24);
+  return { valid: true, chord, hasGermanH };
+}
+
+function classifyCleaningChordLine(rawLine, { convertHToB = false } = {}) {
+  let scanText = String(rawLine || '');
+  let baseCol = 0;
+
+  const inlineMatch = scanText.match(/^(\s*\[([^\]]+)\]\s+)(.+)$/);
+  if (inlineMatch) {
+    baseCol = inlineMatch[1].length;
+    scanText = inlineMatch[3];
+  }
+
+  const tokens = [];
+  let others = 0;
+  let hasLowercaseProseWord = false;
+  const tokenRegex = /[^\s|,;]+/g;
+  let match;
+
+  while ((match = tokenRegex.exec(scanText)) !== null) {
+    const rawToken = match[0];
+    if (BAR_OR_DECOR_REGEX.test(rawToken)) continue;
+
+    let candidate = rawToken;
+    let wrappedParens = false;
+    const parenMatch = candidate.match(/^\(([^()]+)\)$/);
+    if (parenMatch && normalizeGermanToken(parenMatch[1], { convertHToB }).valid) {
+      candidate = parenMatch[1];
+      wrappedParens = true;
+    }
+
+    const res = normalizeGermanToken(candidate, { convertHToB });
+    if (res.valid) {
+      const start = baseCol + match.index + (wrappedParens ? 1 : 0);
+      const end = baseCol + match.index + rawToken.length - (wrappedParens ? 1 : 0);
+      tokens.push({
+        start,
+        end,
+        raw: candidate,
+        chord: res.chord,
+        hasGermanH: res.hasGermanH
+      });
+    } else {
+      others += 1;
+      if (LOWERCASE_PROSE_REGEX.test(rawToken)) {
+        hasLowercaseProseWord = true;
+      }
+    }
+  }
+
+  const total = tokens.length + others;
+  const isChordLine =
+    tokens.length >= 1 &&
+    (others === 0 || (tokens.length >= 2 && tokens.length / total >= 0.75 && !hasLowercaseProseWord));
+
+  return { isChordLine, tokens };
+}
+
+function rewriteChordLinePreservingColumns(line, replacements) {
+  if (!replacements.length) return String(line || '').trimEnd();
+
+  let out = line.slice(0, replacements[0].start) + replacements[0].text;
+  for (let i = 1; i < replacements.length; i += 1) {
+    const prev = replacements[i - 1];
+    const curr = replacements[i];
+    const gap = line.slice(prev.end, curr.start);
+    if (/^[ \t]*$/.test(gap)) {
+      const spacesNeeded = Math.max(1, curr.start - out.length);
+      out += ' '.repeat(spacesNeeded) + curr.text;
+    } else {
+      out += gap + curr.text;
+    }
+  }
+  out += line.slice(replacements[replacements.length - 1].end).trimEnd();
+  return out;
+}
+
+/**
+ * Cleans pasted UG/web/German chord sheets into clean monospace "Chords over Lyrics" format:
+ * expands tabs/invisible whitespace, removes guitar tabs/diagrams/metadata, extracts Capo info,
+ * normalizes `[Section]` headers, and converts German chord spellings (`Fis`, `Es`, `H`/`B`)
+ * to international notation while preserving horizontal alignment over lyrics.
+ * @param {string} rawText
+ * @returns {{ text: string, stats: { capo: number|null, convertedGermanH: boolean, removedNoiseLines: number, normalizedChords: number } }}
+ */
+export function cleanChordSheet(rawText) {
+  if (!rawText) {
+    return {
+      text: '',
+      stats: { capo: null, convertedGermanH: false, removedNoiseLines: 0, normalizedChords: 0 }
+    };
+  }
+
+  const normalizedSource = String(rawText)
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u00A0\u2002-\u200A\u202F\u3000]/g, ' ')
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\t/g, '    ');
+
+  const rawLines = normalizedSource.split('\n');
+  const keptLines = [];
+  let capo = null;
+  let removedNoiseLines = 0;
+
+  for (const rawLine of rawLines) {
+    const capoMatch = rawLine.match(CAPO_LINE_REGEX);
+    if (capoMatch) {
+      capo = Number(capoMatch[1]);
+      removedNoiseLines += 1;
+      continue;
+    }
+    if (
+      TAB_LINE_REGEX.test(rawLine) ||
+      UG_META_LINE_REGEX.test(rawLine) ||
+      DIAGRAM_LINE_REGEX.test(rawLine) ||
+      TUNING_STRING_HEADER_REGEX.test(rawLine)
+    ) {
+      removedNoiseLines += 1;
+      continue;
+    }
+
+    const header = extractSectionHeader(rawLine);
+    if (header !== null && !/^\s*\[[^\]]+\]\s*$/.test(rawLine)) {
+      keptLines.push(`[${header}]`);
+      continue;
+    }
+    keptLines.push(rawLine.trimEnd());
+  }
+
+  let sheetHasGermanH = false;
+  for (const line of keptLines) {
+    if (!line.trim() || extractSectionHeader(line) !== null) continue;
+    const cls = classifyCleaningChordLine(line, { convertHToB: false });
+    if (cls.isChordLine && cls.tokens.some((t) => t.hasGermanH)) {
+      sheetHasGermanH = true;
+      break;
+    }
+  }
+
+  let normalizedChords = 0;
+  const rewrittenLines = keptLines.map((line) => {
+    if (!line.trim() || extractSectionHeader(line) !== null) return line;
+    const cls = classifyCleaningChordLine(line, { convertHToB: sheetHasGermanH });
+    if (!cls.isChordLine || !cls.tokens.length) return line;
+
+    const replacements = cls.tokens.map((tok) => {
+      if (tok.chord !== tok.raw) {
+        normalizedChords += 1;
+      }
+      return { start: tok.start, end: tok.end, text: tok.chord };
+    });
+    return rewriteChordLinePreservingColumns(line, replacements);
+  });
+
+  const collapsed = [];
+  for (const line of rewrittenLines) {
+    const isBlank = !line.trim();
+    if (isBlank && (!collapsed.length || !collapsed[collapsed.length - 1].trim())) {
+      continue;
+    }
+    collapsed.push(line);
+  }
+  while (collapsed.length && !collapsed[collapsed.length - 1].trim()) {
+    collapsed.pop();
+  }
+
+  return {
+    text: collapsed.join('\n'),
+    stats: {
+      capo,
+      convertedGermanH: sheetHasGermanH,
+      removedNoiseLines,
+      normalizedChords
+    }
+  };
+}
+
+/**
+ * Transposes all chord lines inside a pasted sheet by `semitones` while preserving column
+ * alignment and leaving `[Section]` headers and lyric lines untouched.
+ * @param {string} rawText
+ * @param {number} semitones
+ * @returns {string}
+ */
+export function transposeChordSheet(rawText, semitones) {
+  const shift = Math.trunc(Number(semitones) || 0);
+  if (!rawText || !shift) return String(rawText || '');
+
+  const lines = String(rawText).replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n');
+  return lines
+    .map((line) => {
+      if (!line.trim() || extractSectionHeader(line) !== null) return line;
+      const cls = classifyCleaningChordLine(line, { convertHToB: false });
+      if (!cls.isChordLine || !cls.tokens.length) return line;
+
+      const replacements = cls.tokens.map((tok) => ({
+        start: tok.start,
+        end: tok.end,
+        text: transposeChord(tok.chord, shift)
+      }));
+      return rewriteChordLinePreservingColumns(line, replacements);
+    })
+    .join('\n');
 }
