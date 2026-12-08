@@ -142,7 +142,7 @@ function classifyChordLine(rawLine) {
 export function parseChordSheet(rawText) {
   if (!rawText) return { items: [], hasLyrics: false, sectionCount: 0 };
 
-  const lines = String(rawText).replace(/\r\n?/g, '\n').split('\n');
+  const lines = String(rawText).replace(/\r\n?/g, '\n').replace(/\t/g, '    ').split('\n');
   let currentSection = '';
   const items = [];
   const sectionsSet = new Set();

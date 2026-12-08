@@ -2610,6 +2610,22 @@ dialog.modal-dialog::backdrop {
   margin-bottom: 4px;
 }
 
+.text-input.mono,
+.textarea-input.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.textarea-input.chord-sheet-textarea {
+  white-space: pre;
+  overflow-x: auto;
+  line-height: 1.45;
+  font-size: 0.82rem;
+  tab-size: 4;
+  font-kerning: none;
+  font-variant-ligatures: none;
+}
+
 .text-input:focus-visible,
 .textarea-input:focus-visible {
   outline: 2px solid var(--accent);

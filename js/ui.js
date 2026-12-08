@@ -4,7 +4,7 @@ import {
   getLyricTeleprompterState,
   isNoChord,
   transposeChord
-} from './chords.js?v=20261205d';
+} from './chords.js?v=20261208a';
 
 const FIT_MIXER_STORAGE_KEY = 'multitracker:fit-mixer';
 

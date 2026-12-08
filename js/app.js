@@ -5,13 +5,13 @@ import {
   isSongCached,
   syncDiskCacheIndex
 } from './audio-cache.js?v=20261204c';
-import { AudioEngine } from './audio-engine.js?v=20261205d';
+import { AudioEngine } from './audio-engine.js?v=20261208a';
 import { AuthService } from './auth.js?v=20261204c';
-import { attachSheetLyricsToChords, computeLyricHighlightSlice, parseChordSheet } from './chords.js?v=20261205d';
+import { attachSheetLyricsToChords, computeLyricHighlightSlice, parseChordSheet } from './chords.js?v=20261208a';
 import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261204c';
-import { LibraryService } from './library.js?v=20261205d';
+import { LibraryService } from './library.js?v=20261208a';
 import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261203c';
-import { UIController, formatTime } from './ui.js?v=20261205d';
+import { UIController, formatTime } from './ui.js?v=20261208a';
 import { WaveformView } from './waveform.js?v=20261205a';
 
 const engine = new AudioEngine();
