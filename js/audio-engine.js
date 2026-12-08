@@ -7,7 +7,7 @@ import {
   runWithConcurrency
 } from './audio-cache.js?v=20261204c';
 import { detectBpmFromTracks, roundBpm } from './bpm-detector.js?v=20261203c';
-import { normalizeAiLyricTimeline, normalizeChords } from './chords.js?v=20261208e';
+import { normalizeAiLyricTimeline, normalizeChords } from './chords.js?v=20261208f';
 import { auth, extractR2StemLocation, resolveProtectedStemUrl } from './firebase-config.js?v=20261204c';
 import { computeSongId, loadMix, saveMix } from './storage.js?v=20261203c';
 import {
@@ -1260,7 +1260,9 @@ export class AudioEngine extends EventTarget {
     const cleanOffset = Math.max(-3, Math.min(3, Math.round((Number(offset) || 0) * 10) / 10));
     this.aiLyricsOffset = cleanOffset;
     this.aiLyrics = Array.isArray(lines)
-      ? normalizeAiLyricTimeline(lines, this.duration, 0).filter((item) => !item.isInstrumental)
+      ? normalizeAiLyricTimeline(lines, this.duration, 0).filter(
+          (item) => !item.isInstrumental && !item.isSectionHeader
+        )
       : [];
     this.dispatchEvent(new CustomEvent('statechange'));
     return this.aiLyrics;

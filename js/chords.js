@@ -807,13 +807,28 @@ export function transposeChordSheet(rawText, semitones) {
     .join('\n');
 }
 
+function computeSectionHeaderTime(prevCueTime, nextCueTime) {
+  const next = Math.max(0, Number(nextCueTime) || 0);
+  if (prevCueTime === null || !Number.isFinite(prevCueTime)) {
+    return Math.max(0, Math.round((next - Math.min(1.2, next * 0.4)) * 100) / 100);
+  }
+  const prev = Math.max(0, Number(prevCueTime) || 0);
+  const gap = Math.max(0, next - prev);
+  if (gap <= 0.12) {
+    return Math.round((prev + gap * 0.5) * 100) / 100;
+  }
+  const lead = Math.min(1.2, gap * 0.35);
+  return Math.round(Math.max(prev + 0.06, next - lead) * 100) / 100;
+}
+
 /**
  * Groups timed chords with attached lyric/section metadata into an ordered list of
- * lyric timeline cues `{ time, endTime, text, section, isInstrumental }`.
- * Handles consecutive identical lyric lines (e.g. repeated chorus lines) via column reset.
+ * lyric timeline cues `{ time, endTime, text, section, isInstrumental, isSectionHeader }`.
+ * Inserts a `[Section]` header cue whenever the section changes, and handles consecutive
+ * identical lyric lines (e.g. repeated chorus lines) via column reset.
  * @param {Array<{ time: number, chord: string, lyric?: string, section?: string, col?: number }>} chords
  * @param {number} [duration]
- * @returns {Array<{ time: number, endTime: number, text: string, section: string, isInstrumental: boolean }>}
+ * @returns {Array<{ time: number, endTime: number, text: string, section: string, isInstrumental: boolean, isSectionHeader: boolean }>}
  */
 export function buildLyricTimeline(chords, duration = 0) {
   if (!Array.isArray(chords) || !chords.some((c) => Boolean(c?.lyric))) {
@@ -822,6 +837,7 @@ export function buildLyricTimeline(chords, duration = 0) {
 
   const cues = [];
   let prev = null;
+  let lastSection = '';
 
   for (const c of chords) {
     const lyric = String(c.lyric || '').trim();
@@ -836,13 +852,32 @@ export function buildLyricTimeline(chords, duration = 0) {
       (isInst && section !== prev.section);
 
     if (startsNewCue) {
+      const cueTime = Math.max(0, Number(c.time) || 0);
+      if (!isInst && section && section !== lastSection) {
+        const prevTime = cues.length ? cues[cues.length - 1].time : null;
+        cues.push({
+          time: computeSectionHeaderTime(prevTime, cueTime),
+          endTime: cueTime,
+          text: `[${section}]`,
+          section,
+          isInstrumental: false,
+          isSectionHeader: true
+        });
+        lastSection = section;
+      }
+
       cues.push({
-        time: Number(c.time) || 0,
-        endTime: Number(c.time) || 0,
+        time: cueTime,
+        endTime: cueTime,
         text: lyric || (section ? `♪ ${section}` : '♪ Instrumental'),
         section,
-        isInstrumental: isInst
+        isInstrumental: isInst,
+        isSectionHeader: false
       });
+
+      if (isInst && section) {
+        lastSection = section;
+      }
     }
 
     prev = { lyric, section, col };
@@ -850,7 +885,7 @@ export function buildLyricTimeline(chords, duration = 0) {
 
   for (let i = 0; i < cues.length; i += 1) {
     if (i < cues.length - 1) {
-      cues[i].endTime = Math.max(cues[i].time + 0.1, cues[i + 1].time);
+      cues[i].endTime = Math.max(cues[i].time + 0.05, cues[i + 1].time);
     } else {
       cues[i].endTime =
         Number.isFinite(duration) && duration > cues[i].time ? duration : cues[i].time + 4;
@@ -1007,14 +1042,16 @@ export function normalizeAiLyricTimeline(list, duration = 0, offsetSeconds = 0) 
   cleaned.sort((a, b) => a.time - b.time);
 
   const timeline = [];
+  let lastSection = '';
+
   if (cleaned[0].time >= 4) {
-    const introSection = cleaned[0].section || 'Intro';
     timeline.push({
       time: 0,
       endTime: cleaned[0].time,
-      text: `♪ ${introSection}`,
-      section: introSection,
-      isInstrumental: true
+      text: '♪ Intro',
+      section: 'Intro',
+      isInstrumental: true,
+      isSectionHeader: false
     });
   }
 
@@ -1025,23 +1062,38 @@ export function normalizeAiLyricTimeline(list, duration = 0, offsetSeconds = 0) 
       const gap = cur.time - prev.endTime;
       if (gap >= 7) {
         const instTime = Math.round((prev.endTime + 0.4) * 100) / 100;
-        if (instTime < cur.time - 1) {
+        if (instTime < cur.time - 1.2) {
           timeline.push({
             time: instTime,
             endTime: cur.time,
-            text: cur.section ? `♪ ${cur.section}` : '♪ Instrumental',
-            section: cur.section,
-            isInstrumental: true
+            text: '♪ Instrumental',
+            section: '',
+            isInstrumental: true,
+            isSectionHeader: false
           });
         }
       }
     }
-    timeline.push({ ...cur });
+
+    if (cur.section && cur.section !== lastSection) {
+      const prevTime = timeline.length ? timeline[timeline.length - 1].time : null;
+      timeline.push({
+        time: computeSectionHeaderTime(prevTime, cur.time),
+        endTime: cur.time,
+        text: `[${cur.section}]`,
+        section: cur.section,
+        isInstrumental: false,
+        isSectionHeader: true
+      });
+      lastSection = cur.section;
+    }
+
+    timeline.push({ ...cur, isInstrumental: false, isSectionHeader: false });
   }
 
   for (let i = 0; i < timeline.length; i += 1) {
     if (i < timeline.length - 1) {
-      timeline[i].endTime = Math.max(timeline[i].time + 0.1, timeline[i + 1].time);
+      timeline[i].endTime = Math.max(timeline[i].time + 0.05, timeline[i + 1].time);
     } else {
       timeline[i].endTime =
         Number.isFinite(duration) && duration > timeline[i].time

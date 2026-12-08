@@ -5,7 +5,7 @@ import {
   isNoChord,
   normalizeAiLyricTimeline,
   transposeChord
-} from './chords.js?v=20261208e';
+} from './chords.js?v=20261208f';
 
 const FIT_MIXER_STORAGE_KEY = 'multitracker:fit-mixer';
 
@@ -641,6 +641,7 @@ export class UIController {
         const div = document.createElement('div');
         div.className = rowClass;
         if (cue.isInstrumental) div.classList.add('is-instrumental');
+        if (cue.isSectionHeader) div.classList.add('is-section-header');
         div.textContent = cue.text;
         rollEl.appendChild(div);
       }
