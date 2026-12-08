@@ -332,7 +332,7 @@ function inferAudioMimeType(key, httpContentType) {
   }
   const lower = String(key || '').toLowerCase();
   if (lower.endsWith('.wav')) return 'audio/wav';
-  if (lower.endsWith('.m4a')) return 'audio/mp4';
+  if (lower.endsWith('.m4a')) return 'audio/m4a';
   if (lower.endsWith('.ogg')) return 'audio/ogg';
   if (lower.endsWith('.flac')) return 'audio/flac';
   if (lower.endsWith('.aac')) return 'audio/aac';
@@ -445,13 +445,18 @@ async function handleAlignLyricsWithGemini(request, env) {
     store: false,
     input: [
       {
-        type: 'audio',
-        data: base64Audio,
-        mime_type: mimeType
-      },
-      {
-        type: 'text',
-        text: prompt
+        type: 'user_input',
+        content: [
+          {
+            type: 'audio',
+            data: base64Audio,
+            mime_type: mimeType
+          },
+          {
+            type: 'text',
+            text: prompt
+          }
+        ]
       }
     ],
     response_format: {
