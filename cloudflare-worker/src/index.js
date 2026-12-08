@@ -4,6 +4,10 @@ const FOLDER_REGEX = /^[a-z0-9]{6}-[A-Za-z0-9]{1,7}$/;
 const MAX_UPLOAD_BYTES = 95 * 1024 * 1024;
 const PROFILE_CACHE_TTL_MS = 15_000;
 const PROFILE_CACHE_MAX = 200;
+const GEMINI_INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1/interactions';
+const GEMINI_ALIGN_MODEL = 'gemini-4-hydrogen';
+const MAX_AI_AUDIO_BYTES = 14 * 1024 * 1024;
+const MAX_AI_LYRIC_LINES = 200;
 
 let cachedJwks = null;
 let cachedJwksExpiry = 0;
@@ -298,6 +302,278 @@ function parseStemKeyFromPath(path) {
   return `${folder}/${filename}`;
 }
 
+function validateStemKey(rawKey) {
+  const raw = String(rawKey || '').trim().replace(/^\/+/, '');
+  const slashIdx = raw.indexOf('/');
+  if (slashIdx === -1) return null;
+  const folder = raw.slice(0, slashIdx);
+  const filename = raw.slice(slashIdx + 1);
+  if (!FOLDER_REGEX.test(folder)) return null;
+  if (!filename || filename.includes('/') || filename.includes('\\') || filename.includes('..') || filename.length > 160) {
+    return null;
+  }
+  return `${folder}/${filename}`;
+}
+
+function uint8ArrayToBase64(bytes) {
+  const chunkSize = 0x8000;
+  const chunks = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const sub = bytes.subarray(i, i + chunkSize);
+    chunks.push(String.fromCharCode.apply(null, sub));
+  }
+  return btoa(chunks.join(''));
+}
+
+function inferAudioMimeType(key, httpContentType) {
+  const ct = String(httpContentType || '').split(';')[0].trim().toLowerCase();
+  if (ct && ct.startsWith('audio/') && ct !== 'audio/octet-stream') {
+    return ct === 'audio/mpeg' ? 'audio/mp3' : ct;
+  }
+  const lower = String(key || '').toLowerCase();
+  if (lower.endsWith('.wav')) return 'audio/wav';
+  if (lower.endsWith('.m4a')) return 'audio/mp4';
+  if (lower.endsWith('.ogg')) return 'audio/ogg';
+  if (lower.endsWith('.flac')) return 'audio/flac';
+  if (lower.endsWith('.aac')) return 'audio/aac';
+  return 'audio/mp3';
+}
+
+function extractInteractionOutputText(interactionJson) {
+  if (typeof interactionJson?.output_text === 'string') {
+    return interactionJson.output_text;
+  }
+  const steps = Array.isArray(interactionJson?.steps) ? interactionJson.steps : [];
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const step = steps[i];
+    if (step?.type === 'model_output' && Array.isArray(step.content)) {
+      const texts = step.content
+        .filter((part) => part?.type === 'text' && typeof part.text === 'string')
+        .map((part) => part.text);
+      if (texts.length) return texts.join('');
+    }
+  }
+  return '';
+}
+
+async function handleAlignLyricsWithGemini(request, env) {
+  if (!String(env.GEMINI_API_KEY || '').trim()) {
+    return jsonResponse(
+      { error: 'GEMINI_API_KEY Secret ist im Cloudflare Worker noch nicht gesetzt (npx wrangler secret put GEMINI_API_KEY).' },
+      503,
+      request,
+      env
+    );
+  }
+
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return jsonResponse({ error: 'Ungültiger JSON-Body.' }, 400, request, env);
+  }
+
+  const stemKey = validateStemKey(body?.stemKey);
+  if (!stemKey) {
+    return jsonResponse({ error: 'Ungültiger R2-Stem-Pfad für Gesangsspur.' }, 400, request, env);
+  }
+
+  const rawLines = Array.isArray(body?.lines) ? body.lines : [];
+  const normalizedLines = [];
+  for (let i = 0; i < rawLines.length && normalizedLines.length < MAX_AI_LYRIC_LINES; i += 1) {
+    const entry = rawLines[i];
+    const text = String(entry?.text ?? '').trim().slice(0, 180);
+    if (!text) continue;
+    normalizedLines.push({
+      index: normalizedLines.length,
+      text,
+      section: String(entry?.section ?? '').trim().slice(0, 48)
+    });
+  }
+  if (!normalizedLines.length) {
+    return jsonResponse({ error: 'Keine Textzeilen zum Synchronisieren übergeben.' }, 400, request, env);
+  }
+
+  const obj = await env.STEMS_BUCKET.get(stemKey);
+  if (!obj) {
+    return jsonResponse({ error: 'Gesangsspur nicht im R2-Bucket gefunden.' }, 404, request, env);
+  }
+  if (typeof obj.size === 'number' && obj.size > MAX_AI_AUDIO_BYTES) {
+    return jsonResponse(
+      { error: 'Die ausgewählte Spur ist größer als 14 MB (bitte MP3-Gesangsspur wählen).' },
+      413,
+      request,
+      env
+    );
+  }
+
+  const audioBuffer = await obj.arrayBuffer();
+  if (audioBuffer.byteLength > MAX_AI_AUDIO_BYTES) {
+    return jsonResponse(
+      { error: 'Die ausgewählte Spur ist größer als 14 MB (bitte MP3-Gesangsspur wählen).' },
+      413,
+      request,
+      env
+    );
+  }
+
+  const base64Audio = uint8ArrayToBase64(new Uint8Array(audioBuffer));
+  const mimeType = inferAudioMimeType(stemKey, obj.httpMetadata?.contentType);
+  const duration = Number(body?.duration);
+  const hasDuration = Number.isFinite(duration) && duration > 0;
+
+  const numberedSheet = normalizedLines
+    .map((l) => `${l.index}: ${l.section ? `[${l.section}] ` : ''}${l.text}`)
+    .join('\n');
+
+  const prompt = [
+    'You are an audio-to-lyrics alignment assistant for live band rehearsal.',
+    `Listen carefully to this isolated vocal track${hasDuration ? ` (total song duration ~${duration.toFixed(1)}s)` : ''}.`,
+    'For each numbered lyric line below, find the exact timestamp in decimal seconds (e.g. 14.2) when the singer begins singing that line (startSeconds) and when that line finishes (endSeconds).',
+    'Rules:',
+    '1. Match the lines in chronological order from start to finish of the recording.',
+    '2. Do NOT skip repeated chorus/verse lines: output an entry for every numbered index.',
+    '3. Base timestamps strictly on when the voice actually sings the words (ignore silence/instrumental gaps).',
+    '4. Only if a line is genuinely never sung anywhere in the audio, set startSeconds to -1.',
+    '',
+    'Lyric lines:',
+    numberedSheet
+  ].join('\n');
+
+  const geminiPayload = {
+    model: GEMINI_ALIGN_MODEL,
+    store: false,
+    input: [
+      {
+        type: 'audio',
+        data: base64Audio,
+        mime_type: mimeType
+      },
+      {
+        type: 'text',
+        text: prompt
+      }
+    ],
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema: {
+        type: 'object',
+        properties: {
+          lines: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                index: { type: 'integer' },
+                startSeconds: { type: 'number' },
+                endSeconds: { type: 'number' }
+              },
+              required: ['index', 'startSeconds']
+            }
+          }
+        },
+        required: ['lines']
+      }
+    }
+  };
+
+  let geminiRes;
+  try {
+    geminiRes = await fetch(GEMINI_INTERACTIONS_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': env.GEMINI_API_KEY
+      },
+      body: JSON.stringify(geminiPayload)
+    });
+  } catch (err) {
+    console.log(JSON.stringify({ event: 'ai_align_lyrics_fetch_error', stemKey, message: err?.message || 'network' }));
+    return jsonResponse({ error: 'Verbindung zur Gemini API fehlgeschlagen.' }, 502, request, env);
+  }
+
+  let interactionJson;
+  try {
+    interactionJson = await geminiRes.json();
+  } catch {
+    interactionJson = null;
+  }
+
+  if (!geminiRes.ok) {
+    const apiErrMsg = interactionJson?.error?.message || `Gemini API Fehler (HTTP ${geminiRes.status})`;
+    console.log(JSON.stringify({ event: 'ai_align_lyrics_error', status: geminiRes.status, stemKey, apiErrMsg }));
+    return jsonResponse({ error: apiErrMsg }, geminiRes.status >= 400 && geminiRes.status < 500 ? geminiRes.status : 502, request, env);
+  }
+
+  const rawOutputText = extractInteractionOutputText(interactionJson);
+  let parsedOutput;
+  try {
+    parsedOutput = JSON.parse(rawOutputText);
+  } catch {
+    console.log(JSON.stringify({ event: 'ai_align_lyrics_parse_error', stemKey }));
+    return jsonResponse({ error: 'Gemini-Antwort konnte nicht als JSON geparst werden.' }, 502, request, env);
+  }
+
+  const maxCap = hasDuration ? duration : Infinity;
+  const aligned = [];
+  const seenIndices = new Set();
+  const returnedRows = Array.isArray(parsedOutput?.lines) ? parsedOutput.lines : [];
+
+  for (const row of returnedRows) {
+    const idx = Math.trunc(Number(row?.index));
+    const startSec = Number(row?.startSeconds);
+    if (!Number.isFinite(idx) || idx < 0 || idx >= normalizedLines.length || seenIndices.has(idx)) continue;
+    if (!Number.isFinite(startSec) || startSec < 0) continue;
+    seenIndices.add(idx);
+
+    const srcLine = normalizedLines[idx];
+    const clampedStart = Math.max(0, Math.min(maxCap, Math.round(startSec * 100) / 100));
+    const rawEnd = Number(row?.endSeconds);
+    const clampedEnd = Number.isFinite(rawEnd) && rawEnd > clampedStart
+      ? Math.min(maxCap, Math.round(rawEnd * 100) / 100)
+      : clampedStart + 1.5;
+
+    aligned.push({
+      index: idx,
+      time: clampedStart,
+      endTime: clampedEnd,
+      text: srcLine.text,
+      section: srcLine.section
+    });
+  }
+
+  aligned.sort((a, b) => a.index - b.index);
+  for (let i = 1; i < aligned.length; i += 1) {
+    if (aligned[i].time < aligned[i - 1].time) {
+      aligned[i].time = aligned[i - 1].time;
+    }
+    if (aligned[i].endTime <= aligned[i].time) {
+      aligned[i].endTime = aligned[i].time + 0.5;
+    }
+  }
+
+  console.log(JSON.stringify({
+    event: 'ai_align_lyrics_ok',
+    model: GEMINI_ALIGN_MODEL,
+    stemKey,
+    inputLines: normalizedLines.length,
+    matchedLines: aligned.length
+  }));
+
+  return jsonResponse(
+    {
+      model: GEMINI_ALIGN_MODEL,
+      lines: aligned,
+      matchedCount: aligned.length,
+      totalInput: normalizedLines.length
+    },
+    200,
+    request,
+    env
+  );
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === 'OPTIONS') {
@@ -359,6 +635,10 @@ export default {
       await verifyAdmin(token, payload, env);
     } catch (err) {
       return jsonResponse({ error: err.message || 'Zugriff verweigert.' }, err.status || 403, request, env);
+    }
+
+    if (request.method === 'POST' && path === '/ai/align-lyrics') {
+      return handleAlignLyricsWithGemini(request, env);
     }
 
     if (request.method === 'POST' && path === '/folder') {

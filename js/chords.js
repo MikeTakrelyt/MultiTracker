@@ -908,3 +908,147 @@ export function getLyricScrollPosition(timeline, currentTime, duration = 0) {
   const p = Math.max(0, Math.min(1, (t - cue.time) / span));
   return { activeIndex: idx, floatIndex: idx + p };
 }
+
+/**
+ * Extracts every sung lyric line (including standalone lines without chords above them)
+ * from a pasted Chord & Lyrics sheet, tagged with its `[Section]` label, while stripping
+ * chord lines, section headers, and UG metadata/tab noise.
+ * @param {string} rawText
+ * @returns {Array<{ index: number, section: string, text: string }>}
+ */
+export function extractLyricLinesFromSheet(rawText) {
+  if (!rawText) return [];
+  const lines = String(rawText)
+    .replace(/\r\n?/g, '\n')
+    .replace(/\t/g, '    ')
+    .split('\n');
+
+  let currentSection = '';
+  const result = [];
+
+  for (const rawLine of lines) {
+    if (result.length >= 200) break;
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    const header = extractSectionHeader(rawLine);
+    if (header !== null) {
+      currentSection = header;
+      continue;
+    }
+
+    if (
+      CAPO_LINE_REGEX.test(rawLine) ||
+      TAB_LINE_REGEX.test(rawLine) ||
+      UG_META_LINE_REGEX.test(rawLine) ||
+      DIAGRAM_LINE_REGEX.test(rawLine) ||
+      TUNING_STRING_HEADER_REGEX.test(rawLine)
+    ) {
+      continue;
+    }
+
+    const cls = classifyChordLine(rawLine);
+    if (cls.isChordLine) {
+      if (cls.inlineSection) {
+        currentSection = cls.inlineSection;
+      }
+      continue;
+    }
+
+    const intlCls = classifyCleaningChordLine(rawLine, { convertHToB: false });
+    if (intlCls.isChordLine) continue;
+
+    result.push({
+      index: result.length,
+      section: currentSection,
+      text: trimmed.slice(0, 180)
+    });
+  }
+
+  return result;
+}
+
+/**
+ * Converts AI vocal-aligned lyric timestamps into a smooth teleprompter timeline
+ * compatible with `getLyricScrollPosition()`, applying `offsetSeconds` and inserting
+ * subtle instrumental cues for long intro/solo gaps.
+ * @param {Array<{ time: number, endTime?: number, text: string, section?: string }>} list
+ * @param {number} [duration]
+ * @param {number} [offsetSeconds]
+ * @returns {Array<{ time: number, endTime: number, text: string, section: string, isInstrumental: boolean }>}
+ */
+export function normalizeAiLyricTimeline(list, duration = 0, offsetSeconds = 0) {
+  if (!Array.isArray(list) || !list.length) return [];
+  const cap = Number.isFinite(duration) && duration > 0 ? duration : Infinity;
+  const shift = Number.isFinite(Number(offsetSeconds)) ? Number(offsetSeconds) : 0;
+
+  const cleaned = [];
+  for (const item of list) {
+    const rawTime = Number(item?.time);
+    const text = String(item?.text || '').trim().slice(0, 180);
+    if (!Number.isFinite(rawTime) || !text) continue;
+
+    const shifted = Math.max(0, Math.min(cap, rawTime + shift));
+    const rawEnd = Number(item?.endTime);
+    const shiftedEnd = Number.isFinite(rawEnd) && rawEnd > rawTime
+      ? Math.min(cap, Math.max(shifted + 0.5, rawEnd + shift))
+      : shifted + 2;
+
+    cleaned.push({
+      time: Math.round(shifted * 100) / 100,
+      endTime: Math.round(shiftedEnd * 100) / 100,
+      text,
+      section: String(item?.section || '').trim().slice(0, 48),
+      isInstrumental: false
+    });
+  }
+
+  if (!cleaned.length) return [];
+  cleaned.sort((a, b) => a.time - b.time);
+
+  const timeline = [];
+  if (cleaned[0].time >= 4) {
+    const introSection = cleaned[0].section || 'Intro';
+    timeline.push({
+      time: 0,
+      endTime: cleaned[0].time,
+      text: `♪ ${introSection}`,
+      section: introSection,
+      isInstrumental: true
+    });
+  }
+
+  for (let i = 0; i < cleaned.length; i += 1) {
+    const cur = cleaned[i];
+    if (i > 0) {
+      const prev = cleaned[i - 1];
+      const gap = cur.time - prev.endTime;
+      if (gap >= 7) {
+        const instTime = Math.round((prev.endTime + 0.4) * 100) / 100;
+        if (instTime < cur.time - 1) {
+          timeline.push({
+            time: instTime,
+            endTime: cur.time,
+            text: cur.section ? `♪ ${cur.section}` : '♪ Instrumental',
+            section: cur.section,
+            isInstrumental: true
+          });
+        }
+      }
+    }
+    timeline.push({ ...cur });
+  }
+
+  for (let i = 0; i < timeline.length; i += 1) {
+    if (i < timeline.length - 1) {
+      timeline[i].endTime = Math.max(timeline[i].time + 0.1, timeline[i + 1].time);
+    } else {
+      timeline[i].endTime =
+        Number.isFinite(duration) && duration > timeline[i].time
+          ? duration
+          : timeline[i].time + 4;
+    }
+  }
+
+  return timeline;
+}

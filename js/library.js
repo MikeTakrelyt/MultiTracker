@@ -29,8 +29,8 @@ import {
   runWithConcurrency,
   storagePathToCacheUrl
 } from './audio-cache.js?v=20261204c';
-import { stemNameFromUrl } from './audio-engine.js?v=20261208c';
-import { serializeChordsForFirestore } from './chords.js?v=20261208c';
+import { stemNameFromUrl } from './audio-engine.js?v=20261208e';
+import { serializeChordsForFirestore } from './chords.js?v=20261208e';
 import {
   COLLECTIONS,
   STORAGE_ROOT,

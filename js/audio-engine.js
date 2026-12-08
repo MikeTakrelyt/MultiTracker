@@ -7,8 +7,8 @@ import {
   runWithConcurrency
 } from './audio-cache.js?v=20261204c';
 import { detectBpmFromTracks, roundBpm } from './bpm-detector.js?v=20261203c';
-import { normalizeChords } from './chords.js?v=20261208c';
-import { auth, resolveProtectedStemUrl } from './firebase-config.js?v=20261204c';
+import { normalizeAiLyricTimeline, normalizeChords } from './chords.js?v=20261208e';
+import { auth, extractR2StemLocation, resolveProtectedStemUrl } from './firebase-config.js?v=20261204c';
 import { computeSongId, loadMix, saveMix } from './storage.js?v=20261203c';
 import {
   DEFAULT_UREI_CONFIG,
@@ -185,6 +185,8 @@ export class AudioEngine extends EventTarget {
 
     this.chords = [];
     this.chordTranspose = 0;
+    this.aiLyrics = [];
+    this.aiLyricsOffset = 0;
 
     this.clickCues = [];
     this.selectedClickCueId = null;
@@ -404,6 +406,7 @@ export class AudioEngine extends EventTarget {
         return {
           name: displayName,
           buffer,
+          r2Key: extractR2StemLocation(entry.url)?.key || null,
           click: typeof entry.click === 'boolean' ? entry.click : undefined
         };
       }
@@ -471,6 +474,8 @@ export class AudioEngine extends EventTarget {
     this.selectedRangeEndId = null;
     this.chords = [];
     this.chordTranspose = 0;
+    this.aiLyrics = [];
+    this.aiLyricsOffset = 0;
     this.clickCues = [];
     this.selectedClickCueId = null;
     this.clickAutoEnabled = false;
@@ -518,6 +523,7 @@ export class AudioEngine extends EventTarget {
         id: `track-${idx}`,
         index: idx,
         name: item.name,
+        r2Key: item.r2Key || null,
         buffer: item.buffer,
         duration: item.buffer.duration,
         volume: 1.0, // 0 .. 2.0
@@ -1248,6 +1254,24 @@ export class AudioEngine extends EventTarget {
     this._persistMix();
     this.dispatchEvent(new CustomEvent('statechange'));
     return this.chordTranspose;
+  }
+
+  setAiLyrics(lines, offset = this.aiLyricsOffset) {
+    const cleanOffset = Math.max(-3, Math.min(3, Math.round((Number(offset) || 0) * 10) / 10));
+    this.aiLyricsOffset = cleanOffset;
+    this.aiLyrics = Array.isArray(lines)
+      ? normalizeAiLyricTimeline(lines, this.duration, 0).filter((item) => !item.isInstrumental)
+      : [];
+    this.dispatchEvent(new CustomEvent('statechange'));
+    return this.aiLyrics;
+  }
+
+  setAiLyricsOffset(offsetSeconds) {
+    const next = Math.max(-3, Math.min(3, Math.round((Number(offsetSeconds) || 0) * 10) / 10));
+    if (next === this.aiLyricsOffset) return this.aiLyricsOffset;
+    this.aiLyricsOffset = next;
+    this.dispatchEvent(new CustomEvent('statechange'));
+    return this.aiLyricsOffset;
   }
 
   addClickCue(state, time = this.getCurrentTime()) {
@@ -2047,6 +2071,8 @@ export class AudioEngine extends EventTarget {
     this.selectedRangeEndId = null;
     this.chords = [];
     this.chordTranspose = 0;
+    this.aiLyrics = [];
+    this.aiLyricsOffset = 0;
     this.clickCues = [];
     this.selectedClickCueId = null;
     this.clickAutoEnabled = false;

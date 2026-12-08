@@ -5,19 +5,20 @@ import {
   isSongCached,
   syncDiskCacheIndex
 } from './audio-cache.js?v=20261204c';
-import { AudioEngine } from './audio-engine.js?v=20261208c';
+import { AudioEngine } from './audio-engine.js?v=20261208e';
 import { AuthService } from './auth.js?v=20261204c';
 import {
   attachSheetLyricsToChords,
   buildUgSearchUrl,
   cleanChordSheet,
+  extractLyricLinesFromSheet,
   parseChordSheet,
   transposeChordSheet
-} from './chords.js?v=20261208c';
-import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261204c';
-import { LibraryService } from './library.js?v=20261208c';
+} from './chords.js?v=20261208e';
+import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, auth, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261204c';
+import { LibraryService } from './library.js?v=20261208e';
 import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261203c';
-import { UIController, formatTime } from './ui.js?v=20261208d';
+import { UIController, formatTime } from './ui.js?v=20261208e';
 import { WaveformView } from './waveform.js?v=20261205a';
 
 const engine = new AudioEngine();
@@ -1090,6 +1091,12 @@ adminSongForm.addEventListener('submit', async (e) => {
 // --- Engine Event Wiring ---
 engine.addEventListener('tracksloaded', (e) => {
   closeChordEditor();
+  if (currentAuth.isAdmin && engine.songId) {
+    const savedAi = loadSavedAiLyrics(engine.songId);
+    if (savedAi?.lines?.length) {
+      engine.setAiLyrics(savedAi.lines, savedAi.offset);
+    }
+  }
   ui.renderLoadedSong();
   subscribePrivatePresetsForSong();
   updateCacheControlUi();
@@ -1287,7 +1294,15 @@ document.getElementById('btn-delete-click-cue').addEventListener('click', () => 
 
 // --- Live Chord Prompter, Stage View & Docked Admin Tap-Sync Editor ---
 const CHORD_SHEET_STORAGE_PREFIX = 'multitracker:chord-sheet:';
+const AI_LYRICS_STORAGE_PREFIX = 'multitracker:ai-lyrics:';
+const VOCAL_STEM_HINT_REGEX = /hauptstimme|lead\s*voc|vocals?|gesang|stimme|voice|sing/i;
 const btnChordEdit = document.getElementById('btn-chord-edit');
+const aiLyricsSection = document.getElementById('ai-lyrics-section');
+const aiVocalStemSelect = document.getElementById('ai-vocal-stem-select');
+const btnAiAlignLyrics = document.getElementById('btn-ai-align-lyrics');
+const aiLyricsStatusBadge = document.getElementById('ai-lyrics-status-badge');
+const aiLyricsControls = document.getElementById('ai-lyrics-controls');
+const aiOffsetReadout = document.getElementById('ai-offset-readout');
 const chordSeqInput = document.getElementById('chord-seq-input');
 const chordSheetSummary = document.getElementById('chord-sheet-summary');
 const chkTapSyncOverwrite = document.getElementById('chk-tap-sync-overwrite');
@@ -1336,6 +1351,79 @@ function saveChordSheetLocally(songId, text) {
   } catch {
     // Ignore storage quota or private mode errors.
   }
+}
+
+function loadSavedAiLyrics(songId) {
+  if (!songId) return null;
+  try {
+    const raw = window.localStorage.getItem(`${AI_LYRICS_STORAGE_PREFIX}${songId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed?.lines) || !parsed.lines.length) return null;
+    return {
+      lines: parsed.lines,
+      offset: Number.isFinite(Number(parsed.offset)) ? Number(parsed.offset) : 0
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveAiLyricsLocally(songId, { lines, offset = 0 }) {
+  if (!songId) return;
+  try {
+    window.localStorage.setItem(
+      `${AI_LYRICS_STORAGE_PREFIX}${songId}`,
+      JSON.stringify({ lines, offset })
+    );
+  } catch {
+    // Ignore storage quota or private mode errors.
+  }
+}
+
+function clearSavedAiLyrics(songId) {
+  if (!songId) return;
+  try {
+    window.localStorage.removeItem(`${AI_LYRICS_STORAGE_PREFIX}${songId}`);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+function syncAiLyricsUi() {
+  if (!aiLyricsSection) return;
+  const workerBase = getR2UploadWorkerUrl();
+  const r2Tracks = (engine.tracks || []).filter((t) => Boolean(t.r2Key));
+  const visible = Boolean(currentAuth.isAdmin && workerBase && r2Tracks.length > 0);
+  aiLyricsSection.hidden = !visible;
+  if (!visible) return;
+
+  const prevVal = aiVocalStemSelect.value;
+  aiVocalStemSelect.innerHTML = '';
+  let preferredKey = '';
+  for (const track of r2Tracks) {
+    const opt = document.createElement('option');
+    opt.value = track.r2Key;
+    opt.textContent = track.name;
+    aiVocalStemSelect.appendChild(opt);
+    if (!preferredKey && VOCAL_STEM_HINT_REGEX.test(track.name || '')) {
+      preferredKey = track.r2Key;
+    }
+  }
+  if (prevVal && r2Tracks.some((t) => t.r2Key === prevVal)) {
+    aiVocalStemSelect.value = prevVal;
+  } else if (preferredKey) {
+    aiVocalStemSelect.value = preferredKey;
+  }
+
+  const hasAi = Array.isArray(engine.aiLyrics) && engine.aiLyrics.length > 0;
+  aiLyricsStatusBadge.hidden = !hasAi;
+  if (hasAi) {
+    aiLyricsStatusBadge.textContent = `Aktiv (${engine.aiLyrics.length} Zeilen)`;
+  }
+  aiLyricsControls.hidden = !hasAi;
+  const off = Number(engine.aiLyricsOffset) || 0;
+  aiOffsetReadout.textContent = `${off > 0 ? '+' : off < 0 ? '−' : ''}${Math.abs(off).toFixed(1)}s`;
 }
 
 function renderTapSyncLyric(item) {
@@ -1591,6 +1679,7 @@ function openChordEditor() {
   ui.setChordsVisible(true);
   refreshParsedSheet({ keepCursor: false });
   renderChordEditorList();
+  syncAiLyricsUi();
 }
 
 function stampNextTapSyncChord() {
@@ -1641,7 +1730,7 @@ chordSeqInput.addEventListener('input', () => {
 
 document.getElementById('btn-toggle-chords').addEventListener('click', () => {
   if (!isApproved() || !engine.tracks.length) return;
-  if (!engine.chords.length && currentAuth.isAdmin && engine.bandSongId) {
+  if (!engine.chords.length && !engine.aiLyrics.length && currentAuth.isAdmin && engine.bandSongId) {
     openChordEditor();
     return;
   }
@@ -1758,6 +1847,87 @@ function transposeSheetInput(delta) {
 
 document.getElementById('btn-sheet-trans-down').addEventListener('click', () => transposeSheetInput(-1));
 document.getElementById('btn-sheet-trans-up').addEventListener('click', () => transposeSheetInput(1));
+
+btnAiAlignLyrics.addEventListener('click', async () => {
+  if (!isApproved() || !currentAuth.isAdmin || !engine.tracks.length) return;
+  chordEditorError.hidden = true;
+
+  const lines = extractLyricLinesFromSheet(chordSeqInput.value);
+  if (!lines.length) {
+    chordEditorError.textContent = 'Bitte zuerst ein Sheet mit Textzeilen oben einfügen.';
+    chordEditorError.hidden = false;
+    chordSeqInput.focus();
+    return;
+  }
+
+  const stemKey = aiVocalStemSelect.value;
+  const workerBase = getR2UploadWorkerUrl();
+  if (!stemKey || !workerBase) return;
+
+  btnAiAlignLyrics.disabled = true;
+  btnAiAlignLyrics.textContent = 'Gemini analysiert…';
+
+  try {
+    const idToken = await auth.currentUser?.getIdToken();
+    if (!idToken) throw new Error('Nicht bei Firebase angemeldet.');
+
+    const res = await fetch(`${workerBase}/ai/align-lyrics`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        stemKey,
+        lines,
+        duration: engine.duration
+      })
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error || `Worker-Fehler (HTTP ${res.status}).`);
+    }
+
+    const alignedLines = Array.isArray(data?.lines) ? data.lines : [];
+    if (!alignedLines.length) {
+      throw new Error('Gemini konnte keine Textzeilen in dieser Spur zuordnen.');
+    }
+
+    engine.setAiLyrics(alignedLines, engine.aiLyricsOffset);
+    saveAiLyricsLocally(engine.songId, {
+      lines: engine.aiLyrics,
+      offset: engine.aiLyricsOffset
+    });
+    ui.setChordsVisible(true);
+    syncAiLyricsUi();
+    ui.showToast(`AI-Sync fertig: ${data.matchedCount} / ${data.totalInput} Zeilen getimt (${data.model})`);
+  } catch (err) {
+    chordEditorError.textContent = err.message || 'AI Vocal-Sync fehlgeschlagen.';
+    chordEditorError.hidden = false;
+  } finally {
+    btnAiAlignLyrics.disabled = false;
+    btnAiAlignLyrics.textContent = '✨ AI Lyrics timen';
+  }
+});
+
+function adjustAiOffset(delta) {
+  if (!currentAuth.isAdmin || !engine.aiLyrics.length) return;
+  const next = engine.setAiLyricsOffset((engine.aiLyricsOffset || 0) + delta);
+  saveAiLyricsLocally(engine.songId, { lines: engine.aiLyrics, offset: next });
+  syncAiLyricsUi();
+}
+
+document.getElementById('btn-ai-offset-minus').addEventListener('click', () => adjustAiOffset(-0.2));
+document.getElementById('btn-ai-offset-plus').addEventListener('click', () => adjustAiOffset(0.2));
+
+document.getElementById('btn-ai-lyrics-clear').addEventListener('click', () => {
+  if (!currentAuth.isAdmin) return;
+  engine.setAiLyrics([], 0);
+  clearSavedAiLyrics(engine.songId);
+  syncAiLyricsUi();
+  ui.showToast('AI-Timing entfernt – wieder Akkord-Timing aktiv');
+});
 
 document.getElementById('btn-tap-sync-start').addEventListener('click', () => {
   chordEditorError.hidden = true;

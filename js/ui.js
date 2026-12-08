@@ -3,8 +3,9 @@ import {
   getChordPrompterState,
   getLyricScrollPosition,
   isNoChord,
+  normalizeAiLyricTimeline,
   transposeChord
-} from './chords.js?v=20261208c';
+} from './chords.js?v=20261208e';
 
 const FIT_MIXER_STORAGE_KEY = 'multitracker:fit-mixer';
 
@@ -613,17 +614,24 @@ export class UIController {
   }
 
   _ensureLyricTimelineBuilt() {
+    const aiLyrics = Array.isArray(this.engine.aiLyrics) ? this.engine.aiLyrics : [];
     const chords = Array.isArray(this.engine.chords) ? this.engine.chords : [];
-    const sig =
-      `${this.engine.duration}|${chords.length}|` +
-      chords.map((c) => `${c.time}:${c.lyric || ''}:${c.section || ''}:${c.col || 0}`).join('|');
+    const useAi = aiLyrics.length > 0;
+
+    const sig = useAi
+      ? `ai:${this.engine.duration}|${this.engine.aiLyricsOffset}|${aiLyrics.length}|` +
+        aiLyrics.map((c) => `${c.time}:${c.endTime || 0}:${c.text}:${c.section || ''}`).join('|')
+      : `ch:${this.engine.duration}|${chords.length}|` +
+        chords.map((c) => `${c.time}:${c.lyric || ''}:${c.section || ''}:${c.col || 0}`).join('|');
 
     if (sig === this._lyricTimelineSig) {
       return this._lyricTimeline;
     }
 
     this._lyricTimelineSig = sig;
-    this._lyricTimeline = buildLyricTimeline(chords, this.engine.duration);
+    this._lyricTimeline = useAi
+      ? normalizeAiLyricTimeline(aiLyrics, this.engine.duration, this.engine.aiLyricsOffset)
+      : buildLyricTimeline(chords, this.engine.duration);
 
     const buildRollRows = (rollEl, rowClass) => {
       if (!rollEl) return;
@@ -651,16 +659,18 @@ export class UIController {
 
   _syncChordPrompter(pos) {
     const hasChords = Array.isArray(this.engine.chords) && this.engine.chords.length > 0;
+    const hasAiLyrics = Array.isArray(this.engine.aiLyrics) && this.engine.aiLyrics.length > 0;
+    const hasAnyTimedData = hasChords || hasAiLyrics;
     const canAdminEdit = this.isAdmin && Boolean(this.engine.bandSongId);
 
     if (this.els.btnChordEdit) {
       this.els.btnChordEdit.hidden = !canAdminEdit;
     }
     if (this.els.btnToggleChords) {
-      this.els.btnToggleChords.hidden = !(hasChords || canAdminEdit);
+      this.els.btnToggleChords.hidden = !(hasAnyTimedData || canAdminEdit);
       this.els.btnToggleChords.setAttribute(
         'aria-pressed',
-        String(hasChords && this.chordsVisible)
+        String(hasAnyTimedData && this.chordsVisible)
       );
     }
     if (this.els.chordPrompter) {
@@ -672,19 +682,19 @@ export class UIController {
     if (this.els.btnChordTransReset) this.els.btnChordTransReset.textContent = transLabel;
     if (this.els.btnStageTransReset) this.els.btnStageTransReset.textContent = transLabel;
 
-    if (!hasChords && !this.els.chordStageDialog?.open) {
+    if (!hasAnyTimedData && !this.els.chordStageDialog?.open) {
       if (this.els.transportLyrics) this.els.transportLyrics.hidden = true;
       return;
     }
 
     const state = getChordPrompterState(this.engine.chords, pos, this.engine.duration);
-    const timeline = hasChords ? this._ensureLyricTimelineBuilt() : [];
+    const timeline = hasAnyTimedData ? this._ensureLyricTimelineBuilt() : [];
     const hasLyrics = timeline.length > 0;
     const scrollState = hasLyrics
       ? getLyricScrollPosition(timeline, pos, this.engine.duration)
       : { activeIndex: -1, floatIndex: 0 };
 
-    const showTransportLyrics = Boolean(hasChords && this.chordsVisible && hasLyrics);
+    const showTransportLyrics = Boolean(hasAnyTimedData && this.chordsVisible && hasLyrics);
     if (this.els.transportLyrics) {
       this.els.transportLyrics.hidden = !showTransportLyrics;
     }
