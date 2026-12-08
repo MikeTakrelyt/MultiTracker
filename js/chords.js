@@ -1104,3 +1104,232 @@ export function normalizeAiLyricTimeline(list, duration = 0, offsetSeconds = 0) 
 
   return timeline;
 }
+
+function parseChordFeatures(rawChord) {
+  const clean = normalizeChordSymbol(rawChord);
+  if (!clean || isNoChord(clean)) {
+    return { isNc: true, norm: NO_CHORD_LABEL, rootSemi: -1, family: 'nc', bassSemi: -1 };
+  }
+  const match = clean.match(/^([A-Ga-g])([#b]?)(.*?)(?:\/([A-Ga-g])([#b]?))?$/);
+  if (!match) {
+    return { isNc: false, norm: clean, rootSemi: -1, family: 'other', bassSemi: -1 };
+  }
+  const [, rootL, rootAcc, suffixRaw, bassL, bassAcc] = match;
+  const rootSemi = NOTE_TO_INDEX[`${rootL.toUpperCase()}${rootAcc === 'b' ? 'B' : rootAcc}`] ?? -1;
+  const bassSemi = bassL
+    ? (NOTE_TO_INDEX[`${bassL.toUpperCase()}${bassAcc === 'b' ? 'B' : bassAcc}`] ?? -1)
+    : -1;
+  const suffix = String(suffixRaw || '').toLowerCase();
+  let family = 'maj';
+  if (/^(?:dim|hdim|m7b5|o)/.test(suffix)) {
+    family = 'dim';
+  } else if (/^(?:aug|\+)/.test(suffix)) {
+    family = 'aug';
+  } else if (/^(?:sus|7sus)/.test(suffix)) {
+    family = 'sus';
+  } else if (/^m(?:$|[^a-z]|aj)/.test(suffix) && !suffix.startsWith('maj')) {
+    family = 'min';
+  }
+  return { isNc: false, norm: clean, rootSemi, family, bassSemi };
+}
+
+function scoreChordPair(sheetFeat, detFeat) {
+  if (sheetFeat.norm === detFeat.norm) return 4;
+  if (sheetFeat.isNc || detFeat.isNc) return -2;
+  if (sheetFeat.rootSemi < 0 || detFeat.rootSemi < 0) return -1.5;
+
+  if (sheetFeat.rootSemi === detFeat.rootSemi) {
+    return sheetFeat.family === detFeat.family ? 3 : 1.5;
+  }
+  if (sheetFeat.bassSemi >= 0 && sheetFeat.bassSemi === detFeat.rootSemi) {
+    return 1.2;
+  }
+  const diff = (detFeat.rootSemi - sheetFeat.rootSemi + 12) % 12;
+  if (
+    (diff === 3 && sheetFeat.family === 'min' && detFeat.family === 'maj') ||
+    (diff === 9 && sheetFeat.family === 'maj' && detFeat.family === 'min')
+  ) {
+    return 0.5;
+  }
+  return -1.5;
+}
+
+/**
+ * Aligns parsed chord-sheet items (keeping exact labels like `F/C`, `G6`, `C/Bb`, lyrics, and sections)
+ * against audio-detected chords via Needleman-Wunsch sequence alignment + monotonic linear interpolation.
+ * @param {Array<{ chord: string, lyric?: string, section?: string, col?: number, nextCol?: number }>} sheetItems
+ * @param {Array<{ time: number, endTime?: number, chord: string }>} detectedChords
+ * @param {number} [duration]
+ * @returns {{ chords: Array<object>, matchedCount: number, totalSheet: number }}
+ */
+export function alignSheetChordsToDetected(sheetItems, detectedChords, duration = 0) {
+  const items = Array.isArray(sheetItems) ? sheetItems.slice(0, MAX_CHORDS) : [];
+  if (!items.length) {
+    return { chords: [], matchedCount: 0, totalSheet: 0 };
+  }
+
+  const detFiltered = (Array.isArray(detectedChords) ? detectedChords : [])
+    .filter((d) => Number.isFinite(Number(d?.time)) && !isNoChord(d?.chord))
+    .map((d) => ({
+      time: Math.max(0, Number(d.time)),
+      endTime: Number.isFinite(Number(d.endTime)) ? Math.max(Number(d.time), Number(d.endTime)) : Number(d.time),
+      chord: normalizeChordSymbol(d.chord),
+      feat: parseChordFeatures(d.chord)
+    }))
+    .sort((a, b) => a.time - b.time);
+
+  const M = items.length;
+  const N = detFiltered.length;
+  const sheetFeats = items.map((item) => parseChordFeatures(item.chord));
+  const matchedTimes = new Array(M).fill(null);
+  let matchedCount = 0;
+
+  if (N > 0) {
+    const GAP_SHEET = -0.8;
+    const GAP_DET = -0.4;
+    const stride = N + 1;
+    const dp = new Float32Array((M + 1) * stride);
+    const dir = new Uint8Array((M + 1) * stride); // 1=diag, 2=up(skip sheet), 3=left(skip det)
+
+    for (let i = 1; i <= M; i += 1) {
+      dp[i * stride] = i * GAP_SHEET;
+      dir[i * stride] = 2;
+    }
+    for (let j = 1; j <= N; j += 1) {
+      dp[j] = j * GAP_DET;
+      dir[j] = 3;
+    }
+
+    for (let i = 1; i <= M; i += 1) {
+      const sFeat = sheetFeats[i - 1];
+      const rowOff = i * stride;
+      const prevOff = (i - 1) * stride;
+      for (let j = 1; j <= N; j += 1) {
+        const pairScore = scoreChordPair(sFeat, detFiltered[j - 1].feat);
+        const diag = dp[prevOff + j - 1] + pairScore;
+        const up = dp[prevOff + j] + GAP_SHEET;
+        const left = dp[rowOff + j - 1] + GAP_DET;
+
+        if (diag >= up && diag >= left) {
+          dp[rowOff + j] = diag;
+          dir[rowOff + j] = 1;
+        } else if (up >= left) {
+          dp[rowOff + j] = up;
+          dir[rowOff + j] = 2;
+        } else {
+          dp[rowOff + j] = left;
+          dir[rowOff + j] = 3;
+        }
+      }
+    }
+
+    let i = M;
+    let j = N;
+    while (i > 0 || j > 0) {
+      const step = dir[i * stride + j];
+      if (step === 1 && i > 0 && j > 0) {
+        const sFeat = sheetFeats[i - 1];
+        const dEntry = detFiltered[j - 1];
+        if (scoreChordPair(sFeat, dEntry.feat) > 0) {
+          matchedTimes[i - 1] = dEntry.time;
+          matchedCount += 1;
+        }
+        i -= 1;
+        j -= 1;
+      } else if (step === 2 && i > 0) {
+        i -= 1;
+      } else if (j > 0) {
+        j -= 1;
+      } else {
+        i -= 1;
+      }
+    }
+  }
+
+  // Monotonically interpolate unmatched items between matched anchors.
+  const times = [...matchedTimes];
+  const anchorIndices = [];
+  for (let i = 0; i < M; i += 1) {
+    if (times[i] !== null) anchorIndices.push(i);
+  }
+
+  const maxDur = Number.isFinite(duration) && duration > 0 ? duration : 0;
+  const detFirst = detFiltered.length ? detFiltered[0].time : 0;
+  const detLast = detFiltered.length
+    ? Math.max(detFiltered[detFiltered.length - 1].time, detFiltered[detFiltered.length - 1].endTime)
+    : maxDur || M * 2;
+
+  if (!anchorIndices.length) {
+    const startT = detFirst;
+    const endT = maxDur > startT ? Math.min(maxDur - 0.5, Math.max(detLast, startT + M)) : startT + M * 2;
+    const span = Math.max(M * 0.25, endT - startT);
+    for (let i = 0; i < M; i += 1) {
+      times[i] = startT + (M > 1 ? (i / M) * span : 0);
+    }
+  } else {
+    const firstIdx = anchorIndices[0];
+    if (firstIdx > 0) {
+      const tFirst = times[firstIdx];
+      const leadStart = detFirst < tFirst ? detFirst : Math.max(0, tFirst - firstIdx * 1.5);
+      for (let i = 0; i < firstIdx; i += 1) {
+        times[i] = leadStart + (i / firstIdx) * (tFirst - leadStart);
+      }
+    }
+
+    for (let a = 0; a < anchorIndices.length - 1; a += 1) {
+      const startIdx = anchorIndices[a];
+      const endIdx = anchorIndices[a + 1];
+      const gap = endIdx - startIdx;
+      if (gap <= 1) continue;
+      const tA = times[startIdx];
+      const tB = times[endIdx];
+      for (let i = startIdx + 1; i < endIdx; i += 1) {
+        times[i] = tA + ((i - startIdx) / gap) * (tB - tA);
+      }
+    }
+
+    const lastIdx = anchorIndices[anchorIndices.length - 1];
+    if (lastIdx < M - 1) {
+      const tLast = times[lastIdx];
+      const tailMissing = M - 1 - lastIdx;
+      let tailEnd = Math.max(detLast, tLast + tailMissing * 1.5);
+      if (maxDur > tLast) {
+        tailEnd = Math.min(maxDur - 0.1, tailEnd);
+      }
+      const steps = tailMissing + 1;
+      for (let i = lastIdx + 1; i < M; i += 1) {
+        times[i] = tLast + ((i - lastIdx) / steps) * (tailEnd - tLast);
+      }
+    }
+  }
+
+  const rawChords = [];
+  let prevTime = -0.05;
+  for (let i = 0; i < M; i += 1) {
+    let t = Math.max(0, Math.round((Number(times[i]) || 0) * 100) / 100);
+    if (t < prevTime + 0.05) {
+      t = Math.round((prevTime + 0.05) * 100) / 100;
+    }
+    if (maxDur > 0 && t > maxDur) {
+      t = maxDur;
+    }
+    prevTime = t;
+
+    const src = items[i];
+    rawChords.push({
+      id: `ch-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+      time: t,
+      chord: normalizeChordSymbol(src.chord) || NO_CHORD_LABEL,
+      lyric: String(src.lyric || ''),
+      section: String(src.section || ''),
+      col: Number(src.col) || 0,
+      nextCol: Number(src.nextCol) || 0
+    });
+  }
+
+  return {
+    chords: normalizeChords(rawChords, maxDur),
+    matchedCount,
+    totalSheet: M
+  };
+}
