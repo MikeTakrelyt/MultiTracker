@@ -5,21 +5,22 @@ import {
   isSongCached,
   syncDiskCacheIndex
 } from './audio-cache.js?v=20261204c';
-import { AudioEngine } from './audio-engine.js?v=20261208h';
+import { AudioEngine } from './audio-engine.js?v=20261208i';
 import { AuthService } from './auth.js?v=20261204c';
 import {
   alignSheetChordsToDetected,
   attachSheetLyricsToChords,
+  buildChordsFromSheetAndAiLyrics,
   buildUgSearchUrl,
   cleanChordSheet,
   extractLyricLinesFromSheet,
   parseChordSheet,
   transposeChordSheet
-} from './chords.js?v=20261208h';
+} from './chords.js?v=20261208i';
 import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, auth, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261204c';
-import { LibraryService } from './library.js?v=20261208h';
+import { LibraryService } from './library.js?v=20261208i';
 import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261203c';
-import { UIController, formatTime } from './ui.js?v=20261208h';
+import { UIController, formatTime } from './ui.js?v=20261208i';
 import { WaveformView } from './waveform.js?v=20261205a';
 
 const engine = new AudioEngine();
@@ -1302,6 +1303,8 @@ const btnChordEditorToolbar = document.getElementById('btn-chord-editor-toolbar'
 const aiLyricsSection = document.getElementById('ai-lyrics-section');
 const aiVocalStemSelect = document.getElementById('ai-vocal-stem-select');
 const btnAiAlignLyrics = document.getElementById('btn-ai-align-lyrics');
+const chkAiSyncChords = document.getElementById('chk-ai-sync-chords');
+const btnAiApplySheetChords = document.getElementById('btn-ai-apply-sheet-chords');
 const aiLyricsStatusBadge = document.getElementById('ai-lyrics-status-badge');
 const aiLyricsControls = document.getElementById('ai-lyrics-controls');
 const aiOffsetReadout = document.getElementById('ai-offset-readout');
@@ -1459,6 +1462,9 @@ function syncAiLyricsUi() {
     aiLyricsStatusBadge.textContent = `Aktiv (${engine.aiLyrics.length} Zeilen)`;
   }
   aiLyricsControls.hidden = !hasAi;
+  if (btnAiApplySheetChords) {
+    btnAiApplySheetChords.hidden = !(hasAi && parsedSheet.items.length > 0);
+  }
   const off = Number(engine.aiLyricsOffset) || 0;
   aiOffsetReadout.textContent = `${off > 0 ? '+' : off < 0 ? '−' : ''}${Math.abs(off).toFixed(1)}s`;
 }
@@ -1568,6 +1574,10 @@ function refreshParsedSheet({ keepCursor = false } = {}) {
   }
   if (klangioAlignSheetWrap) {
     klangioAlignSheetWrap.hidden = count === 0;
+  }
+  if (btnAiApplySheetChords) {
+    const hasAi = Array.isArray(engine.aiLyrics) && engine.aiLyrics.length > 0;
+    btnAiApplySheetChords.hidden = !(hasAi && count > 0);
   }
   syncTapSyncUi();
 }
@@ -1903,6 +1913,34 @@ function transposeSheetInput(delta) {
 document.getElementById('btn-sheet-trans-down').addEventListener('click', () => transposeSheetInput(-1));
 document.getElementById('btn-sheet-trans-up').addEventListener('click', () => transposeSheetInput(1));
 
+function applySheetChordsFromAiLyrics({ silentToast = false } = {}) {
+  if (!parsedSheet.items.length || !Array.isArray(engine.aiLyrics) || !engine.aiLyrics.length) {
+    return null;
+  }
+  const res = buildChordsFromSheetAndAiLyrics(
+    parsedSheet.items,
+    engine.aiLyrics,
+    engine.duration,
+    engine.aiLyricsOffset
+  );
+  if (!res.chords.length) {
+    if (!silentToast) {
+      ui.showToast('Konnte keine passenden Textzeilen zwischen Sheet und AI-Timing zuordnen');
+    }
+    return res;
+  }
+  engine.setChords(res.chords);
+  ui.setChordsVisible(true);
+  renderChordEditorList();
+  syncTapSyncUi();
+  if (!silentToast) {
+    ui.showToast(
+      `${res.totalChords} Sheet-Akkorde über ${res.matchedLineCount}/${res.totalLyricBlocks} Textzeilen getimt – jetzt prüfen & „Für Band speichern“`
+    );
+  }
+  return res;
+}
+
 btnAiAlignLyrics.addEventListener('click', async () => {
   if (!isApproved() || !currentAuth.isAdmin || !engine.tracks.length) return;
   chordEditorError.hidden = true;
@@ -1956,14 +1994,31 @@ btnAiAlignLyrics.addEventListener('click', async () => {
     });
     ui.setChordsVisible(true);
     syncAiLyricsUi();
-    ui.showToast(`AI-Sync fertig: ${data.matchedCount} / ${data.totalInput} Zeilen getimt (${data.model})`);
+
+    let chordRes = null;
+    if (chkAiSyncChords?.checked && parsedSheet.items.length > 0) {
+      chordRes = applySheetChordsFromAiLyrics({ silentToast: true });
+    }
+    if (chordRes?.totalChords) {
+      ui.showToast(
+        `AI-Sync fertig: ${data.matchedCount}/${data.totalInput} Zeilen & ${chordRes.totalChords} Akkorde getimt – jetzt prüfen & „Für Band speichern“`
+      );
+    } else {
+      ui.showToast(`AI-Sync fertig: ${data.matchedCount} / ${data.totalInput} Zeilen getimt (${data.model})`);
+    }
   } catch (err) {
     chordEditorError.textContent = err.message || 'AI Vocal-Sync fehlgeschlagen.';
     chordEditorError.hidden = false;
   } finally {
     btnAiAlignLyrics.disabled = false;
-    btnAiAlignLyrics.textContent = '✨ AI Lyrics timen';
+    btnAiAlignLyrics.textContent = '✨ Lyrics & Akkorde timen';
   }
+});
+
+btnAiApplySheetChords?.addEventListener('click', () => {
+  if (!isApproved() || !currentAuth.isAdmin) return;
+  chordEditorError.hidden = true;
+  applySheetChordsFromAiLyrics();
 });
 
 btnKlangioDetectChords?.addEventListener('click', async () => {
@@ -2074,19 +2129,29 @@ btnKlangioDetectChords?.addEventListener('click', async () => {
     }
 
     const useSheetAlign = Boolean(parsedSheet.items.length > 0 && chkKlangioAlignSheet?.checked);
+    const workerPartial = Boolean(finalResult.isPartial);
+    const covSec = Math.round(Number(finalResult.coverageSeconds) || 0);
+    if (workerPartial) {
+      chordEditorError.textContent =
+        `Hinweis: Klang.io hat nur die ersten ${covSec}s von ${Math.round(engine.duration || 0)}s analysiert (API-Limit). Für komplette Songs oben „✨ Lyrics & Akkorde timen“ nutzen.`;
+      chordEditorError.hidden = false;
+    }
+
     if (useSheetAlign) {
       const aligned = alignSheetChordsToDetected(parsedSheet.items, detected, engine.duration);
       engine.setChords(aligned.chords);
       if (klangioStatusBadge) {
         klangioStatusBadge.textContent = `${aligned.matchedCount}/${aligned.totalSheet} abgeglichen${
           finalResult.detectedKey ? ` • ${finalResult.detectedKey}` : ''
-        }`;
+        }${workerPartial || aligned.isPartial ? ` (Teil-Scan ${covSec}s)` : ''}`;
         klangioStatusBadge.hidden = false;
       }
       ui.showToast(
-        aligned.matchedCount > 0
-          ? `Klang.io fertig: ${aligned.matchedCount}/${aligned.totalSheet} Sheet-Akkorde abgeglichen – jetzt prüfen & „Für Band speichern“`
-          : `Warnung: 0/${aligned.totalSheet} Sheet-Akkorde passten zu Klang.io – gleichmäßig verteilt`
+        workerPartial || aligned.isPartial
+          ? `Teil-Scan (${covSec}s): ${aligned.matchedCount} Akkorde zugeordnet, Rest über Song verteilt`
+          : aligned.matchedCount > 0
+            ? `Klang.io fertig: ${aligned.matchedCount}/${aligned.totalSheet} Sheet-Akkorde abgeglichen – jetzt prüfen & „Für Band speichern“`
+            : `Warnung: 0/${aligned.totalSheet} Sheet-Akkorde passten zu Klang.io – gleichmäßig verteilt`
       );
     } else {
       const rawEvents = detected.map((d, idx) => ({
@@ -2098,10 +2163,14 @@ btnKlangioDetectChords?.addEventListener('click', async () => {
       if (klangioStatusBadge) {
         klangioStatusBadge.textContent = `${engine.chords.length} Akkorde${
           finalResult.detectedKey ? ` • ${finalResult.detectedKey}` : ''
-        }`;
+        }${workerPartial ? ` (nur ${covSec}s)` : ''}`;
         klangioStatusBadge.hidden = false;
       }
-      ui.showToast(`Klang.io fertig: ${engine.chords.length} Akkorde erkannt – jetzt prüfen & „Für Band speichern“`);
+      ui.showToast(
+        workerPartial
+          ? `Klang.io Teil-Scan: nur ${engine.chords.length} Akkorde in den ersten ${covSec}s erkannt`
+          : `Klang.io fertig: ${engine.chords.length} Akkorde erkannt – jetzt prüfen & „Für Band speichern“`
+      );
     }
 
     ui.setChordsVisible(true);

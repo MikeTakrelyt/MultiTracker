@@ -171,6 +171,7 @@ export function parseChordSheet(rawText) {
   const items = [];
   const sectionsSet = new Set();
   let hasLyrics = false;
+  let sheetLineId = 0;
 
   for (let i = 0; i < lines.length && items.length < MAX_CHORDS; i += 1) {
     const line = lines[i];
@@ -203,6 +204,7 @@ export function parseChordSheet(rawText) {
       }
     }
 
+    sheetLineId += 1;
     for (let k = 0; k < classified.tokens.length && items.length < MAX_CHORDS; k += 1) {
       const tok = classified.tokens[k];
       const nextCol = k + 1 < classified.tokens.length ? classified.tokens[k + 1].col : lyricLine.length;
@@ -212,7 +214,8 @@ export function parseChordSheet(rawText) {
         section: currentSection,
         lyric: lyricLine,
         col: tok.col,
-        nextCol
+        nextCol,
+        sheetLineId
       });
       if (currentSection) {
         sectionsSet.add(currentSection);
@@ -1154,21 +1157,314 @@ function scoreChordPair(sheetFeat, detFeat) {
   return -1.5;
 }
 
+function normalizeLyricMatchText(raw) {
+  return String(raw || '')
+    .toLowerCase()
+    .normalize('NFKC')
+    .replace(/[’'`]/g, '')
+    .replace(/[^a-z0-9äöüß]+/g, ' ')
+    .trim();
+}
+
+function lyricMatchScore(targetNorm, candidateNorm) {
+  if (!targetNorm || !candidateNorm) return 0;
+  if (targetNorm === candidateNorm) return 1;
+  const aWords = targetNorm.split(' ').filter(Boolean);
+  const bWords = candidateNorm.split(' ').filter(Boolean);
+  if (!aWords.length || !bWords.length) return 0;
+
+  const bSet = new Set(bWords);
+  let shared = 0;
+  for (const w of aWords) {
+    if (bSet.has(w)) shared += 1;
+  }
+  return shared / Math.max(aWords.length, bWords.length);
+}
+
+/**
+ * Places parsed chord-sheet items onto AI-aligned vocal lyric timestamps using column positions
+ * inside each sung line, and distributes unanchored `[Intro]`/`[Solo]`/`[Outro]` blocks evenly
+ * across the surrounding musical gaps.
+ * @param {Array<{ chord: string, lyric?: string, section?: string, col?: number, nextCol?: number, sheetLineId?: number }>} sheetItems
+ * @param {Array<{ time: number, endTime?: number, text: string, isInstrumental?: boolean, isSectionHeader?: boolean }>} aiLyrics
+ * @param {number} [duration]
+ * @param {number} [offsetSeconds]
+ * @returns {{ chords: Array<object>, matchedLineCount: number, totalLyricBlocks: number, totalChords: number }}
+ */
+export function buildChordsFromSheetAndAiLyrics(sheetItems, aiLyrics, duration = 0, offsetSeconds = 0) {
+  const items = Array.isArray(sheetItems) ? sheetItems.slice(0, MAX_CHORDS) : [];
+  if (!items.length) {
+    return { chords: [], matchedLineCount: 0, totalLyricBlocks: 0, totalChords: 0 };
+  }
+
+  const maxDur = Number.isFinite(duration) && duration > 0 ? duration : 0;
+  const cap = maxDur > 0 ? maxDur : Infinity;
+  const shift = Number.isFinite(Number(offsetSeconds)) ? Number(offsetSeconds) : 0;
+
+  const aiLines = [];
+  for (const row of Array.isArray(aiLyrics) ? aiLyrics : []) {
+    if (row?.isInstrumental || row?.isSectionHeader) continue;
+    const rawT = Number(row?.time);
+    const text = String(row?.text || '').trim();
+    if (!Number.isFinite(rawT) || !text) continue;
+    const shiftedT = Math.max(0, Math.min(cap, Math.round((rawT + shift) * 100) / 100));
+    const rawEnd = Number(row?.endTime);
+    const shiftedEnd =
+      Number.isFinite(rawEnd) && rawEnd > rawT
+        ? Math.max(shiftedT + 0.5, Math.min(cap, Math.round((rawEnd + shift) * 100) / 100))
+        : Math.min(cap, shiftedT + 2.5);
+    aiLines.push({
+      time: shiftedT,
+      endTime: shiftedEnd,
+      text,
+      norm: normalizeLyricMatchText(text)
+    });
+  }
+  aiLines.sort((a, b) => a.time - b.time);
+  for (let i = 0; i < aiLines.length - 1; i += 1) {
+    const nextStart = aiLines[i + 1].time;
+    if (nextStart > aiLines[i].time + 0.25) {
+      aiLines[i].endTime = Math.min(aiLines[i].endTime, nextStart - 0.05);
+    }
+    aiLines[i].endTime = Math.max(aiLines[i].time + 0.35, aiLines[i].endTime);
+  }
+
+  // Group sheet items into ordered blocks (one block per chord+lyric line, or consecutive instrumental chords).
+  const blocks = [];
+  for (const item of items) {
+    const lyricText = String(item?.lyric || '').trimEnd();
+    const prev = blocks[blocks.length - 1];
+    if (!lyricText.trim()) {
+      if (prev && prev.type === 'inst') {
+        prev.items.push(item);
+      } else {
+        blocks.push({ type: 'inst', lyric: '', items: [item], matchedLine: null });
+      }
+      continue;
+    }
+
+    const sameLine =
+      prev &&
+      prev.type === 'lyric' &&
+      (item.sheetLineId !== undefined && prev.sheetLineId !== undefined
+        ? item.sheetLineId === prev.sheetLineId
+        : lyricText === prev.lyric && (Number(item.col) || 0) > prev.lastCol);
+
+    if (sameLine) {
+      prev.items.push(item);
+      prev.lastCol = Number(item.col) || 0;
+    } else {
+      blocks.push({
+        type: 'lyric',
+        lyric: lyricText,
+        norm: normalizeLyricMatchText(lyricText),
+        sheetLineId: item.sheetLineId,
+        lastCol: Number(item.col) || 0,
+        items: [item],
+        matchedLine: null
+      });
+    }
+  }
+
+  const totalLyricBlocks = blocks.filter((b) => b.type === 'lyric').length;
+  if (!aiLines.length) {
+    return { chords: [], matchedLineCount: 0, totalLyricBlocks, totalChords: 0 };
+  }
+
+  // Monotonically match sheet lyric blocks against AI-timed lyric lines.
+  let aiCursor = 0;
+  let matchedLineCount = 0;
+  for (const block of blocks) {
+    if (block.type !== 'lyric' || !block.norm) continue;
+    const winEnd = Math.min(aiLines.length, aiCursor + 12);
+    let bestIdx = -1;
+    let bestScore = 0;
+
+    for (let k = aiCursor; k < winEnd; k += 1) {
+      const score = lyricMatchScore(block.norm, aiLines[k].norm);
+      if (score === 1) {
+        bestIdx = k;
+        bestScore = 1;
+        break;
+      }
+      if (score >= 0.7 && score > bestScore) {
+        bestScore = score;
+        bestIdx = k;
+      }
+    }
+
+    // Fallback global scan if earlier chorus/verse skip pushed aiCursor out of window.
+    if (bestIdx === -1) {
+      for (let k = aiCursor; k < aiLines.length; k += 1) {
+        if (aiLines[k].norm === block.norm) {
+          bestIdx = k;
+          bestScore = 1;
+          break;
+        }
+      }
+    }
+
+    if (bestIdx !== -1 && bestScore >= 0.7) {
+      block.matchedLine = aiLines[bestIdx];
+      aiCursor = bestIdx + 1;
+      matchedLineCount += 1;
+    }
+  }
+
+  const anchorIndices = [];
+  for (let b = 0; b < blocks.length; b += 1) {
+    if (blocks[b].matchedLine) anchorIndices.push(b);
+  }
+  if (!anchorIndices.length) {
+    return { chords: [], matchedLineCount: 0, totalLyricBlocks, totalChords: 0 };
+  }
+
+  const blockTimes = blocks.map(() => []);
+
+  // Place chords inside matched lyric blocks proportionally by character column.
+  for (const bIdx of anchorIndices) {
+    const block = blocks[bIdx];
+    const startT = block.matchedLine.time;
+    const endT = Math.max(startT + 0.5, block.matchedLine.endTime);
+    const span = endT - startT;
+    const lastCol = Math.max(...block.items.map((it) => Number(it.col) || 0));
+    const lyricLen = Math.max(block.lyric.trimEnd().length, lastCol + 2, 1);
+
+    const times = [];
+    for (let k = 0; k < block.items.length; k += 1) {
+      const col = Math.max(0, Number(block.items[k].col) || 0);
+      let t =
+        k === 0 && col <= 2
+          ? startT
+          : startT + Math.min(0.94, col / lyricLen) * span;
+      if (k > 0 && t < times[k - 1] + 0.15) {
+        t = times[k - 1] + 0.15;
+      }
+      times.push(Math.max(0, Math.min(cap, Math.round(t * 100) / 100)));
+    }
+    blockTimes[bIdx] = times;
+  }
+
+  const distributeAcrossGap = (startBlockIdx, endBlockIdx, gapStart, gapEnd) => {
+    let totalGapChords = 0;
+    for (let b = startBlockIdx; b < endBlockIdx; b += 1) {
+      totalGapChords += blocks[b].items.length;
+    }
+    if (!totalGapChords) return;
+    const safeStart = Math.max(0, gapStart);
+    const safeEnd = Math.max(safeStart + totalGapChords * 0.25, gapEnd);
+    const step = (safeEnd - safeStart) / Math.max(1, totalGapChords);
+
+    let offsetIdx = 0;
+    for (let b = startBlockIdx; b < endBlockIdx; b += 1) {
+      const arr = [];
+      for (let k = 0; k < blocks[b].items.length; k += 1) {
+        const t = Math.min(cap, safeStart + offsetIdx * step);
+        arr.push(Math.round(t * 100) / 100);
+        offsetIdx += 1;
+      }
+      blockTimes[b] = arr;
+    }
+  };
+
+  // Leading unanchored blocks ([Intro] or unmatched top lines).
+  const firstAnchor = anchorIndices[0];
+  if (firstAnchor > 0) {
+    let leadCount = 0;
+    for (let b = 0; b < firstAnchor; b += 1) leadCount += blocks[b].items.length;
+    const tFirst = blocks[firstAnchor].matchedLine.time;
+    const leadStart =
+      tFirst <= 2
+        ? 0
+        : Math.max(0, tFirst - Math.min(tFirst - 0.2, Math.max(leadCount * 2.0, tFirst * 0.8)));
+    const leadEnd = Math.max(leadStart + 0.2, tFirst - 0.25);
+    distributeAcrossGap(0, firstAnchor, leadStart, leadEnd);
+  }
+
+  // Inter-anchor gaps ([Solo], [Instrumental], or unmatched lyric lines).
+  for (let a = 0; a < anchorIndices.length - 1; a += 1) {
+    const leftAnchor = anchorIndices[a];
+    const rightAnchor = anchorIndices[a + 1];
+    if (rightAnchor - leftAnchor <= 1) continue;
+    const leftTimes = blockTimes[leftAnchor];
+    const prevEnd = Math.max(
+      blocks[leftAnchor].matchedLine.endTime,
+      leftTimes.length ? leftTimes[leftTimes.length - 1] + 0.35 : 0
+    );
+    const nextStart = blocks[rightAnchor].matchedLine.time;
+    distributeAcrossGap(leftAnchor + 1, rightAnchor, prevEnd + 0.15, Math.max(prevEnd + 0.3, nextStart - 0.2));
+  }
+
+  // Trailing unanchored blocks ([Outro] etc.).
+  const lastAnchor = anchorIndices[anchorIndices.length - 1];
+  if (lastAnchor < blocks.length - 1) {
+    let tailCount = 0;
+    for (let b = lastAnchor + 1; b < blocks.length; b += 1) tailCount += blocks[b].items.length;
+    const lastTimes = blockTimes[lastAnchor];
+    const prevEnd = Math.max(
+      blocks[lastAnchor].matchedLine.endTime,
+      lastTimes.length ? lastTimes[lastTimes.length - 1] + 0.35 : 0
+    );
+    const gapStart = prevEnd + 0.2;
+    const gapEnd =
+      maxDur > gapStart + 0.5
+        ? Math.min(maxDur - 0.5, gapStart + Math.max(tailCount * 2.5, (maxDur - gapStart) * 0.8))
+        : gapStart + tailCount * 2.5;
+    distributeAcrossGap(lastAnchor + 1, blocks.length, gapStart, gapEnd);
+  }
+
+  const rawChords = [];
+  let prevTime = -0.15;
+  for (let b = 0; b < blocks.length; b += 1) {
+    const block = blocks[b];
+    const times = blockTimes[b];
+    for (let k = 0; k < block.items.length; k += 1) {
+      const src = block.items[k];
+      let t = Math.max(0, Math.round((Number(times[k]) || 0) * 100) / 100);
+      if (t < prevTime + 0.15) {
+        t = Math.round((prevTime + 0.15) * 100) / 100;
+      }
+      if (maxDur > 0 && t > maxDur) {
+        t = maxDur;
+      }
+      prevTime = t;
+      rawChords.push({
+        id: `ch-${Date.now()}-${rawChords.length}-${Math.random().toString(36).slice(2, 6)}`,
+        time: t,
+        chord: normalizeChordSymbol(src.chord) || NO_CHORD_LABEL,
+        lyric: String(src.lyric || ''),
+        section: String(src.section || ''),
+        col: Number(src.col) || 0,
+        nextCol: Number(src.nextCol) || 0
+      });
+    }
+  }
+
+  const normalized = normalizeChords(rawChords, maxDur);
+  return {
+    chords: normalized,
+    matchedLineCount,
+    totalLyricBlocks,
+    totalChords: normalized.length
+  };
+}
+
 /**
  * Aligns parsed chord-sheet items (keeping exact labels like `F/C`, `G6`, `C/Bb`, lyrics, and sections)
- * against audio-detected chords via Needleman-Wunsch sequence alignment + monotonic linear interpolation.
+ * against audio-detected chords via position-aware Needleman-Wunsch alignment + monotonic interpolation.
+ * Guards against partial audio detection coverage so a short snippet cannot compress an entire song sheet.
  * @param {Array<{ chord: string, lyric?: string, section?: string, col?: number, nextCol?: number }>} sheetItems
  * @param {Array<{ time: number, endTime?: number, chord: string }>} detectedChords
  * @param {number} [duration]
- * @returns {{ chords: Array<object>, matchedCount: number, totalSheet: number }}
+ * @returns {{ chords: Array<object>, matchedCount: number, totalSheet: number, isPartial: boolean, coverageSeconds: number }}
  */
 export function alignSheetChordsToDetected(sheetItems, detectedChords, duration = 0) {
   const items = Array.isArray(sheetItems) ? sheetItems.slice(0, MAX_CHORDS) : [];
   if (!items.length) {
-    return { chords: [], matchedCount: 0, totalSheet: 0 };
+    return { chords: [], matchedCount: 0, totalSheet: 0, isPartial: false, coverageSeconds: 0 };
   }
 
-  const detFiltered = (Array.isArray(detectedChords) ? detectedChords : [])
+  let detFiltered = (Array.isArray(detectedChords) ? detectedChords : [])
     .filter((d) => Number.isFinite(Number(d?.time)) && !isNoChord(d?.chord))
     .map((d) => ({
       time: Math.max(0, Number(d.time)),
@@ -1178,7 +1474,27 @@ export function alignSheetChordsToDetected(sheetItems, detectedChords, duration 
     }))
     .sort((a, b) => a.time - b.time);
 
+  // Drop sub-0.35s micro-blips when plenty of chords exist so noise frames don't fragment alignment.
+  if (detFiltered.length > 10) {
+    const filteredLong = detFiltered.filter(
+      (d, idx) => idx === detFiltered.length - 1 || d.endTime <= d.time || d.endTime - d.time >= 0.35
+    );
+    if (filteredLong.length >= 4) {
+      detFiltered = filteredLong;
+    }
+  }
+
+  const maxDur = Number.isFinite(duration) && duration > 0 ? duration : 0;
+  const detFirst = detFiltered.length ? detFiltered[0].time : 0;
+  const detLast = detFiltered.length
+    ? Math.max(...detFiltered.map((d) => Math.max(d.time, d.endTime)))
+    : maxDur || items.length * 2;
+  const isPartial = Boolean(maxDur > 30 && detFiltered.length > 0 && detLast > 0 && detLast < maxDur * 0.5);
+
   const M = items.length;
+  const alignM = isPartial
+    ? Math.max(1, Math.min(M, Math.round(M * (detLast / maxDur) * 1.15)))
+    : M;
   const N = detFiltered.length;
   const sheetFeats = items.map((item) => parseChordFeatures(item.chord));
   const matchedTimes = new Array(M).fill(null);
@@ -1188,10 +1504,20 @@ export function alignSheetChordsToDetected(sheetItems, detectedChords, duration 
     const GAP_SHEET = -0.8;
     const GAP_DET = -0.4;
     const stride = N + 1;
-    const dp = new Float32Array((M + 1) * stride);
-    const dir = new Uint8Array((M + 1) * stride); // 1=diag, 2=up(skip sheet), 3=left(skip det)
+    const dp = new Float32Array((alignM + 1) * stride);
+    const dir = new Uint8Array((alignM + 1) * stride);
+    const detSpan = Math.max(1, detLast - detFirst);
 
-    for (let i = 1; i <= M; i += 1) {
+    const calcPairScore = (iIdx, jIdx) => {
+      const base = scoreChordPair(sheetFeats[iIdx], detFiltered[jIdx].feat);
+      const expectedFrac = alignM > 1 ? iIdx / (alignM - 1) : 0;
+      const detFrac = (detFiltered[jIdx].time - detFirst) / detSpan;
+      const posDiff = Math.abs(expectedFrac - detFrac);
+      const posPenalty = posDiff > 0.2 ? (posDiff - 0.2) * 6 : 0;
+      return base - posPenalty;
+    };
+
+    for (let i = 1; i <= alignM; i += 1) {
       dp[i * stride] = i * GAP_SHEET;
       dir[i * stride] = 2;
     }
@@ -1200,12 +1526,11 @@ export function alignSheetChordsToDetected(sheetItems, detectedChords, duration 
       dir[j] = 3;
     }
 
-    for (let i = 1; i <= M; i += 1) {
-      const sFeat = sheetFeats[i - 1];
+    for (let i = 1; i <= alignM; i += 1) {
       const rowOff = i * stride;
       const prevOff = (i - 1) * stride;
       for (let j = 1; j <= N; j += 1) {
-        const pairScore = scoreChordPair(sFeat, detFiltered[j - 1].feat);
+        const pairScore = calcPairScore(i - 1, j - 1);
         const diag = dp[prevOff + j - 1] + pairScore;
         const up = dp[prevOff + j] + GAP_SHEET;
         const left = dp[rowOff + j - 1] + GAP_DET;
@@ -1223,15 +1548,13 @@ export function alignSheetChordsToDetected(sheetItems, detectedChords, duration 
       }
     }
 
-    let i = M;
+    let i = alignM;
     let j = N;
     while (i > 0 || j > 0) {
       const step = dir[i * stride + j];
       if (step === 1 && i > 0 && j > 0) {
-        const sFeat = sheetFeats[i - 1];
-        const dEntry = detFiltered[j - 1];
-        if (scoreChordPair(sFeat, dEntry.feat) > 0) {
-          matchedTimes[i - 1] = dEntry.time;
+        if (calcPairScore(i - 1, j - 1) > 0) {
+          matchedTimes[i - 1] = detFiltered[j - 1].time;
           matchedCount += 1;
         }
         i -= 1;
@@ -1246,25 +1569,18 @@ export function alignSheetChordsToDetected(sheetItems, detectedChords, duration 
     }
   }
 
-  // Monotonically interpolate unmatched items between matched anchors.
+  // Monotonically interpolate unmatched items across the covered range, and spread uncovered suffix across the rest of the song.
   const times = [...matchedTimes];
   const anchorIndices = [];
-  for (let i = 0; i < M; i += 1) {
+  for (let i = 0; i < alignM; i += 1) {
     if (times[i] !== null) anchorIndices.push(i);
   }
 
-  const maxDur = Number.isFinite(duration) && duration > 0 ? duration : 0;
-  const detFirst = detFiltered.length ? detFiltered[0].time : 0;
-  const detLast = detFiltered.length
-    ? Math.max(detFiltered[detFiltered.length - 1].time, detFiltered[detFiltered.length - 1].endTime)
-    : maxDur || M * 2;
-
+  const coveredEnd = isPartial ? detLast : maxDur > detFirst ? Math.min(maxDur - 0.5, detLast) : detLast;
   if (!anchorIndices.length) {
-    const startT = detFirst;
-    const endT = maxDur > startT ? Math.min(maxDur - 0.5, Math.max(detLast, startT + M)) : startT + M * 2;
-    const span = Math.max(M * 0.25, endT - startT);
-    for (let i = 0; i < M; i += 1) {
-      times[i] = startT + (M > 1 ? (i / M) * span : 0);
+    const span = Math.max(alignM * 0.25, coveredEnd - detFirst);
+    for (let i = 0; i < alignM; i += 1) {
+      times[i] = detFirst + (alignM > 1 ? (i / alignM) * span : 0);
     }
   } else {
     const firstIdx = anchorIndices[0];
@@ -1289,26 +1605,34 @@ export function alignSheetChordsToDetected(sheetItems, detectedChords, duration 
     }
 
     const lastIdx = anchorIndices[anchorIndices.length - 1];
-    if (lastIdx < M - 1) {
+    if (lastIdx < alignM - 1) {
       const tLast = times[lastIdx];
-      const tailMissing = M - 1 - lastIdx;
-      let tailEnd = Math.max(detLast, tLast + tailMissing * 1.5);
-      if (maxDur > tLast) {
-        tailEnd = Math.min(maxDur - 0.1, tailEnd);
-      }
+      const tailMissing = alignM - 1 - lastIdx;
+      const tailEnd = Math.max(tLast + tailMissing * 1.5, coveredEnd);
       const steps = tailMissing + 1;
-      for (let i = lastIdx + 1; i < M; i += 1) {
+      for (let i = lastIdx + 1; i < alignM; i += 1) {
         times[i] = tLast + ((i - lastIdx) / steps) * (tailEnd - tLast);
       }
     }
   }
 
+  if (alignM < M) {
+    const suffixCount = M - alignM;
+    const suffixStart = Math.max(detLast, Number(times[alignM - 1]) || 0);
+    const suffixEnd =
+      maxDur > suffixStart + 1 ? maxDur - 0.5 : suffixStart + suffixCount * 2.5;
+    const span = Math.max(suffixCount * 0.3, suffixEnd - suffixStart);
+    for (let i = alignM; i < M; i += 1) {
+      times[i] = suffixStart + ((i - alignM) / suffixCount) * span;
+    }
+  }
+
   const rawChords = [];
-  let prevTime = -0.05;
+  let prevTime = -0.15;
   for (let i = 0; i < M; i += 1) {
     let t = Math.max(0, Math.round((Number(times[i]) || 0) * 100) / 100);
-    if (t < prevTime + 0.05) {
-      t = Math.round((prevTime + 0.05) * 100) / 100;
+    if (t < prevTime + 0.15) {
+      t = Math.round((prevTime + 0.15) * 100) / 100;
     }
     if (maxDur > 0 && t > maxDur) {
       t = maxDur;
@@ -1330,6 +1654,8 @@ export function alignSheetChordsToDetected(sheetItems, detectedChords, duration 
   return {
     chords: normalizeChords(rawChords, maxDur),
     matchedCount,
-    totalSheet: M
+    totalSheet: M,
+    isPartial,
+    coverageSeconds: detLast
   };
 }

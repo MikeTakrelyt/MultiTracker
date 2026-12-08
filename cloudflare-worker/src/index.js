@@ -792,7 +792,23 @@ export function extractKlangioChords(payload, duration = 0) {
     (typeof payload?.metadata?.detected_key === 'string' && payload.metadata.detected_key) ||
     null;
 
-  return { chords, detectedKey, rawCount: rawEvents.length };
+  const firstTime = chords.length ? chords[0].time : 0;
+  const lastTime = chords.length
+    ? Math.max(...chords.map((c) => Math.max(c.time, c.endTime || c.time)))
+    : 0;
+  const isPartial = Boolean(
+    Number.isFinite(duration) && duration > 30 && lastTime > 0 && lastTime < duration * 0.5
+  );
+
+  return {
+    chords,
+    detectedKey,
+    rawCount: rawEvents.length,
+    firstTime,
+    lastTime,
+    coverageSeconds: lastTime,
+    isPartial
+  };
 }
 
 function mapKlangioHttpError(status, detail) {
@@ -1032,7 +1048,11 @@ async function handleKlangioPollJob(request, env, jobId, url) {
     jobId,
     chordCount: extracted.chords.length,
     rawCount: extracted.rawCount,
-    detectedKey: extracted.detectedKey
+    detectedKey: extracted.detectedKey,
+    firstTime: extracted.firstTime,
+    lastTime: extracted.lastTime,
+    coverageSeconds: extracted.coverageSeconds,
+    isPartial: extracted.isPartial
   }));
 
   return jsonResponse(
@@ -1041,7 +1061,11 @@ async function handleKlangioPollJob(request, env, jobId, url) {
       status: 'COMPLETED',
       chords: extracted.chords,
       detectedKey: extracted.detectedKey,
-      rawCount: extracted.rawCount
+      rawCount: extracted.rawCount,
+      firstTime: extracted.firstTime,
+      lastTime: extracted.lastTime,
+      coverageSeconds: extracted.coverageSeconds,
+      isPartial: extracted.isPartial
     },
     200,
     request,

@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#0b0e14">
   <title>MultiTracker – Web Audio Stem Player</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e14'/%3E%3Crect x='12' y='18' width='8' height='28' rx='3' fill='%2338bdf8'/%3E%3Crect x='28' y='10' width='8' height='44' rx='3' fill='%2322c55e'/%3E%3Crect x='44' y='24' width='8' height='22' rx='3' fill='%23f59e0b'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./css/styles.css?v=20261208h">
-  <script type="module" src="./js/app.js?v=20261208h"></script>
+  <link rel="stylesheet" href="./css/styles.css?v=20261208i">
+  <script type="module" src="./js/app.js?v=20261208i"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -641,27 +641,34 @@
 
             <div id="ai-lyrics-section" class="chord-editor-section ai-lyrics-section" hidden>
               <div class="ai-lyrics-header">
-                <span class="field-label">✨ AI Vocal-Sync (Admin-Test)</span>
+                <span class="field-label">✨ AI Sheet-Sync (Lyrics &amp; Akkorde aus Gesangsspur)</span>
                 <span id="ai-lyrics-status-badge" class="ai-status-badge" hidden>Aktiv</span>
               </div>
               <div class="chord-editor-row">
                 <select id="ai-vocal-stem-select" class="select-input ai-vocal-select" aria-label="Gesangsspur für AI-Sync auswählen"></select>
-                <button type="button" id="btn-ai-align-lyrics" class="btn btn-primary btn-sm">✨ AI Lyrics timen</button>
+                <button type="button" id="btn-ai-align-lyrics" class="btn btn-primary btn-sm">✨ Lyrics &amp; Akkorde timen</button>
+              </div>
+              <div id="ai-sync-chords-wrap" class="chord-editor-row">
+                <label class="checkbox-label klangio-align-label">
+                  <input type="checkbox" id="chk-ai-sync-chords" checked>
+                  <span>Akkorde aus dem Sheet direkt mit-timen</span>
+                </label>
               </div>
               <div id="ai-lyrics-controls" class="chord-editor-row" hidden>
                 <span class="field-help ai-offset-label">Timing-Vorlauf:</span>
                 <button type="button" id="btn-ai-offset-minus" class="btn btn-sm btn-ghost" title="Text 0,2 s früher anzeigen">−0.2s</button>
                 <span id="ai-offset-readout" class="mono ai-offset-value">0.0s</span>
                 <button type="button" id="btn-ai-offset-plus" class="btn btn-sm btn-ghost" title="Text 0,2 s später anzeigen">+0.2s</button>
+                <button type="button" id="btn-ai-apply-sheet-chords" class="btn btn-sm btn-accent" hidden title="Sheet-Akkorde anhand der bereits erkannten Vocal-Timestamps neu setzen">⚡ Sheet-Akkorde setzen</button>
                 <button type="button" id="btn-ai-lyrics-clear" class="btn btn-sm btn-ghost" title="AI-Timing entfernen und wieder Akkord-Timing nutzen">Zurücksetzen</button>
               </div>
               <p id="ai-lyrics-help" class="field-help">
-                Analysiert die ausgewählte Gesangsspur direkt per Cloudflare Worker + Gemini und synchronisiert die Zeilen aus dem Editor lokal zum Testen.
+                Analysiert die Gesangsspur per Worker + Gemini und ordnet Textzeilen sowie alle Akkorde aus dem Sheet automatisch den richtigen Song-Stellen zu.
               </p>
 
               <div class="klangio-chords-block">
                 <div class="ai-lyrics-header">
-                  <span class="field-label">🎹 AI Akkord-Erkennung (Klang.io)</span>
+                  <span class="field-label">🎹 Klang.io Audio-Erkennung (Optional / ohne Vocals)</span>
                   <span id="klangio-status-badge" class="ai-status-badge klangio-status-badge" hidden></span>
                 </div>
                 <div class="chord-editor-row">
