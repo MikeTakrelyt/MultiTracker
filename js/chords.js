@@ -806,3 +806,105 @@ export function transposeChordSheet(rawText, semitones) {
     })
     .join('\n');
 }
+
+/**
+ * Groups timed chords with attached lyric/section metadata into an ordered list of
+ * lyric timeline cues `{ time, endTime, text, section, isInstrumental }`.
+ * Handles consecutive identical lyric lines (e.g. repeated chorus lines) via column reset.
+ * @param {Array<{ time: number, chord: string, lyric?: string, section?: string, col?: number }>} chords
+ * @param {number} [duration]
+ * @returns {Array<{ time: number, endTime: number, text: string, section: string, isInstrumental: boolean }>}
+ */
+export function buildLyricTimeline(chords, duration = 0) {
+  if (!Array.isArray(chords) || !chords.some((c) => Boolean(c?.lyric))) {
+    return [];
+  }
+
+  const cues = [];
+  let prev = null;
+
+  for (const c of chords) {
+    const lyric = String(c.lyric || '').trim();
+    const section = String(c.section || '').trim();
+    const col = Number(c.col) || 0;
+    const isInst = !lyric;
+
+    const startsNewCue =
+      !prev ||
+      Boolean(lyric) !== Boolean(prev.lyric) ||
+      (lyric && (lyric !== prev.lyric || section !== prev.section || col <= prev.col)) ||
+      (isInst && section !== prev.section);
+
+    if (startsNewCue) {
+      cues.push({
+        time: Number(c.time) || 0,
+        endTime: Number(c.time) || 0,
+        text: lyric || (section ? `♪ ${section}` : '♪ Instrumental'),
+        section,
+        isInstrumental: isInst
+      });
+    }
+
+    prev = { lyric, section, col };
+  }
+
+  for (let i = 0; i < cues.length; i += 1) {
+    if (i < cues.length - 1) {
+      cues[i].endTime = Math.max(cues[i].time + 0.1, cues[i + 1].time);
+    } else {
+      cues[i].endTime =
+        Number.isFinite(duration) && duration > cues[i].time ? duration : cues[i].time + 4;
+    }
+  }
+
+  return cues;
+}
+
+/**
+ * Computes the continuous vertical scroll index (`floatIndex`) and active cue index
+ * for a lyric timeline at playback time `currentTime`.
+ * @param {Array<{ time: number, endTime: number }>} timeline
+ * @param {number} currentTime
+ * @param {number} [duration]
+ * @returns {{ activeIndex: number, floatIndex: number }}
+ */
+export function getLyricScrollPosition(timeline, currentTime, duration = 0) {
+  if (!Array.isArray(timeline) || !timeline.length) {
+    return { activeIndex: -1, floatIndex: 0 };
+  }
+
+  const t = Math.max(0, Number.isFinite(currentTime) ? currentTime : 0);
+  const eps = 0.02;
+
+  let lo = 0;
+  let hi = timeline.length - 1;
+  let idx = -1;
+
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (timeline[mid].time <= t + eps) {
+      idx = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+
+  if (idx < 0) {
+    if (timeline[0].time > 0.05) {
+      const pre = Math.max(0, Math.min(1, t / timeline[0].time));
+      return { activeIndex: -1, floatIndex: -0.35 * (1 - pre) };
+    }
+    return { activeIndex: -1, floatIndex: 0 };
+  }
+
+  if (idx >= timeline.length - 1) {
+    return { activeIndex: idx, floatIndex: idx };
+  }
+
+  const cue = timeline[idx];
+  const end = Number.isFinite(cue.endTime) && cue.endTime > cue.time ? cue.endTime : duration;
+  const span = Math.max(0.1, end - cue.time);
+  const p = Math.max(0, Math.min(1, (t - cue.time) / span));
+  return { activeIndex: idx, floatIndex: idx + p };
+}

@@ -750,82 +750,58 @@ body {
 }
 
 .transport-lyrics {
-  flex: 1 1 240px;
+  --lyric-row-h: 20px;
+  flex: 1 1 250px;
   min-inline-size: 180px;
   max-inline-size: 560px;
-  display: flex;
-  align-items: center;
-  min-block-size: 46px;
-  padding: 5px 12px;
+  position: relative;
+  block-size: 62px;
+  padding: 1px 12px;
   border-radius: var(--radius-sm);
-  background: linear-gradient(180deg, rgba(56, 189, 248, 0.06), #0d121a);
+  background: linear-gradient(180deg, rgba(56, 189, 248, 0.05), #0d121a);
   border: 1px solid rgba(56, 189, 248, 0.24);
-  overflow: clip;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 22%, #000 78%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 22%, #000 78%, transparent 100%);
 }
 
 .transport-lyrics[hidden] {
   display: none;
 }
 
-.transport-lyrics-track {
+.transport-lyrics-roll {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  min-inline-size: 0;
-  inline-size: 100%;
+  will-change: transform;
 }
 
-@keyframes lyricScrollUp {
-  from {
-    opacity: 0.35;
-    transform: translateY(11px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.transport-lyrics-track.is-scrolling-up {
-  animation: lyricScrollUp 240ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .transport-lyrics-track.is-scrolling-up {
-    animation: none;
-  }
-}
-
-.transport-lyric-current {
-  overflow: hidden;
+.transport-lyric-row {
+  block-size: var(--lyric-row-h);
+  line-height: var(--lyric-row-h);
   white-space: nowrap;
-  font-size: 0.9rem;
-  font-weight: 700;
-  color: #f8fafc;
-  line-height: 1.25;
-  scroll-behavior: smooth;
-}
-
-.transport-lyric-current.is-instrumental {
-  color: #fde68a;
-  font-size: 0.8rem;
-  font-weight: 600;
-}
-
-.transport-lyric-hl {
-  background: rgba(56, 189, 248, 0.24);
-  color: #ffffff;
-  padding: 0 4px;
-  border-radius: 4px;
-}
-
-.transport-lyric-next {
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.74rem;
+  font-size: 0.82rem;
+  font-weight: 500;
   color: var(--text-secondary);
-  line-height: 1.2;
+  transition: color 180ms ease, opacity 180ms ease;
+}
+
+.transport-lyric-row.is-active {
+  color: #f8fafc;
+  font-weight: 700;
+  font-size: 0.88rem;
+}
+
+.transport-lyric-row.is-past {
+  color: var(--text-muted);
+  opacity: 0.68;
+}
+
+.transport-lyric-row.is-instrumental {
+  color: #fde68a;
+  font-style: italic;
+  font-size: 0.78rem;
 }
 
 .time-readout {
@@ -1122,36 +1098,55 @@ body {
 }
 
 .stage-lyrics {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  max-inline-size: min(100%, 720px);
-  padding: 10px 16px;
+  --stage-lyric-row-h: 34px;
+  position: relative;
+  inline-size: min(100%, 760px);
+  block-size: 136px;
+  padding: 0 18px;
   border-radius: var(--radius-md);
   background: rgba(13, 18, 26, 0.85);
   border: 1px solid var(--border-subtle);
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 18%, #000 82%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 18%, #000 82%, transparent 100%);
 }
 
 .stage-lyrics[hidden] {
   display: none;
 }
 
-.stage-lyric-current {
-  font-size: clamp(1.15rem, 2.8vw, 1.8rem);
-  font-weight: 700;
-  color: #f8fafc;
-  line-height: 1.3;
+.stage-lyrics-roll {
+  display: flex;
+  flex-direction: column;
+  will-change: transform;
 }
 
-.stage-lyric-current.is-instrumental {
-  color: #fde68a;
-  font-size: clamp(0.95rem, 2vw, 1.25rem);
-}
-
-.stage-lyric-next {
-  font-size: clamp(0.88rem, 2vw, 1.15rem);
+.stage-lyric-row {
+  block-size: var(--stage-lyric-row-h);
+  line-height: var(--stage-lyric-row-h);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: clamp(0.95rem, 2.2vw, 1.28rem);
+  font-weight: 500;
   color: var(--text-secondary);
+  transition: color 180ms ease, opacity 180ms ease;
+}
+
+.stage-lyric-row.is-active {
+  color: #f8fafc;
+  font-weight: 800;
+  font-size: clamp(1.1rem, 2.6vw, 1.55rem);
+}
+
+.stage-lyric-row.is-past {
+  color: var(--text-muted);
+  opacity: 0.65;
+}
+
+.stage-lyric-row.is-instrumental {
+  color: #fde68a;
+  font-style: italic;
 }
 
 .chord-stage-queue {

@@ -1,10 +1,10 @@
 import {
-  computeLyricHighlightSlice,
+  buildLyricTimeline,
   getChordPrompterState,
-  getLyricTeleprompterState,
+  getLyricScrollPosition,
   isNoChord,
   transposeChord
-} from './chords.js?v=20261208b';
+} from './chords.js?v=20261208c';
 
 const FIT_MIXER_STORAGE_KEY = 'multitracker:fit-mixer';
 
@@ -77,9 +77,12 @@ export class UIController {
     this.trackRefs = new Map();
     this._rafId = null;
     this._lastAutoClickVisual = null;
-    this._lastLyricKey = '';
-    this._lastLyricLine = '';
-    this._lastStageLyricKey = '';
+    this._lyricTimelineSig = '';
+    this._lyricTimeline = [];
+    this._transportLyricRows = [];
+    this._stageLyricRows = [];
+    this._lastTransportActiveLyricIdx = -2;
+    this._lastStageActiveLyricIdx = -2;
 
     this.els = {
       loadView: document.getElementById('load-view'),
@@ -102,9 +105,7 @@ export class UIController {
       playIcon: document.getElementById('play-icon'),
       playLabel: document.getElementById('play-label'),
       transportLyrics: document.getElementById('transport-lyrics'),
-      transportLyricsTrack: document.getElementById('transport-lyrics-track'),
-      transportLyricCurrent: document.getElementById('transport-lyric-current'),
-      transportLyricNext: document.getElementById('transport-lyric-next'),
+      transportLyricsRoll: document.getElementById('transport-lyrics-roll'),
       timeCurrent: document.getElementById('time-current'),
       timeDuration: document.getElementById('time-duration'),
 
@@ -153,8 +154,7 @@ export class UIController {
       stageChordCurrent: document.getElementById('stage-chord-current'),
       stageChordProgressFill: document.getElementById('stage-chord-progress-fill'),
       stageLyrics: document.getElementById('stage-lyrics'),
-      stageLyricCurrent: document.getElementById('stage-lyric-current'),
-      stageLyricNext: document.getElementById('stage-lyric-next'),
+      stageLyricsRoll: document.getElementById('stage-lyrics-roll'),
       stageChordNext1: document.getElementById('stage-chord-next-1'),
       stageChordNext2: document.getElementById('stage-chord-next-2'),
       btnStagePlay: document.getElementById('btn-stage-play'),
@@ -616,29 +616,55 @@ export class UIController {
     this._syncChordPrompter(pos);
   }
 
-  _renderHighlightedLyricInto(el, line, col, nextCol, markClass) {
-    if (!el) return;
-    el.textContent = '';
-    const { before, highlight, after } = computeLyricHighlightSlice(line, col, nextCol);
-    if (!highlight) {
-      el.appendChild(document.createTextNode(before));
-      el.scrollLeft = 0;
-      return;
+  _ensureLyricTimelineBuilt() {
+    const chords = Array.isArray(this.engine.chords) ? this.engine.chords : [];
+    const sig =
+      `${this.engine.duration}|${chords.length}|` +
+      chords.map((c) => `${c.time}:${c.lyric || ''}:${c.section || ''}:${c.col || 0}`).join('|');
+
+    if (sig === this._lyricTimelineSig) {
+      return this._lyricTimeline;
     }
 
-    if (before) el.appendChild(document.createTextNode(before));
-    const mark = document.createElement('mark');
-    mark.className = markClass;
-    mark.textContent = highlight;
-    el.appendChild(mark);
-    if (after) el.appendChild(document.createTextNode(after));
+    this._lyricTimelineSig = sig;
+    this._lyricTimeline = buildLyricTimeline(chords, this.engine.duration);
+    this._lastTransportActiveLyricIdx = -2;
+    this._lastStageActiveLyricIdx = -2;
+    this._transportLyricRows = [];
+    this._stageLyricRows = [];
 
-    if (el.scrollWidth > el.clientWidth + 4) {
-      const targetLeft = Math.max(0, mark.offsetLeft - el.clientWidth * 0.35);
-      el.scrollLeft = targetLeft;
-    } else {
-      el.scrollLeft = 0;
+    const buildRollRows = (rollEl, rowClass, outList) => {
+      if (!rollEl) return;
+      rollEl.textContent = '';
+      rollEl.style.transform = '';
+      for (const cue of this._lyricTimeline) {
+        const div = document.createElement('div');
+        div.className = rowClass;
+        if (cue.isInstrumental) div.classList.add('is-instrumental');
+        div.textContent = cue.text;
+        rollEl.appendChild(div);
+        outList.push(div);
+      }
+    };
+
+    buildRollRows(this.els.transportLyricsRoll, 'transport-lyric-row', this._transportLyricRows);
+    buildRollRows(this.els.stageLyricsRoll, 'stage-lyric-row', this._stageLyricRows);
+    return this._lyricTimeline;
+  }
+
+  _applyLyricRollState(rollEl, rows, activeIdx, floatIdx, rowHeight, centerOffset, prevActiveIdx) {
+    if (rollEl) {
+      const y = Math.round((centerOffset - floatIdx * rowHeight) * 10) / 10;
+      rollEl.style.transform = `translate3d(0, ${y}px, 0)`;
     }
+    if (activeIdx !== prevActiveIdx && Array.isArray(rows)) {
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i];
+        row.classList.toggle('is-active', i === activeIdx);
+        row.classList.toggle('is-past', activeIdx >= 0 && i < activeIdx);
+      }
+    }
+    return activeIdx;
   }
 
   _syncChordPrompter(pos) {
@@ -666,61 +692,30 @@ export class UIController {
 
     if (!hasChords && !this.els.chordStageDialog?.open) {
       if (this.els.transportLyrics) this.els.transportLyrics.hidden = true;
-      this._lastLyricKey = '';
-      this._lastLyricLine = '';
       return;
     }
 
     const state = getChordPrompterState(this.engine.chords, pos, this.engine.duration);
-    const lyricState = hasChords
-      ? getLyricTeleprompterState(this.engine.chords, state.currentIndex)
-      : { hasLyrics: false, currentLine: '', nextLine: '', section: '', col: 0, nextCol: 0 };
+    const timeline = hasChords ? this._ensureLyricTimelineBuilt() : [];
+    const hasLyrics = timeline.length > 0;
+    const scrollState = hasLyrics
+      ? getLyricScrollPosition(timeline, pos, this.engine.duration)
+      : { activeIndex: -1, floatIndex: 0 };
 
-    const showTransportLyrics = Boolean(hasChords && this.chordsVisible && lyricState.hasLyrics);
+    const showTransportLyrics = Boolean(hasChords && this.chordsVisible && hasLyrics);
     if (this.els.transportLyrics) {
       this.els.transportLyrics.hidden = !showTransportLyrics;
     }
-
-    const lyricKey = `${state.currentIndex}|${lyricState.currentLine}|${lyricState.nextLine}|${lyricState.section}|${lyricState.col}|${lyricState.nextCol}`;
-    if (showTransportLyrics && lyricKey !== this._lastLyricKey) {
-      const lineChanged =
-        lyricState.currentLine !== this._lastLyricLine &&
-        Boolean(this._lastLyricLine || lyricState.currentLine);
-      this._lastLyricKey = lyricKey;
-      this._lastLyricLine = lyricState.currentLine;
-
-      if (this.els.transportLyricCurrent) {
-        if (lyricState.currentLine) {
-          this.els.transportLyricCurrent.classList.remove('is-instrumental');
-          this._renderHighlightedLyricInto(
-            this.els.transportLyricCurrent,
-            lyricState.currentLine,
-            lyricState.col,
-            lyricState.nextCol,
-            'transport-lyric-hl'
-          );
-        } else {
-          this.els.transportLyricCurrent.classList.add('is-instrumental');
-          this.els.transportLyricCurrent.textContent = lyricState.section
-            ? `[${lyricState.section}]`
-            : '♪ Instrumental';
-          this.els.transportLyricCurrent.scrollLeft = 0;
-        }
-      }
-
-      if (this.els.transportLyricNext) {
-        this.els.transportLyricNext.textContent = lyricState.nextLine ? `→ ${lyricState.nextLine}` : '';
-      }
-
-      if (lineChanged && this.els.transportLyricsTrack) {
-        const trackEl = this.els.transportLyricsTrack;
-        trackEl.classList.remove('is-scrolling-up');
-        void trackEl.offsetWidth;
-        trackEl.classList.add('is-scrolling-up');
-      }
-    } else if (!showTransportLyrics) {
-      this._lastLyricKey = '';
-      this._lastLyricLine = '';
+    if (showTransportLyrics) {
+      this._lastTransportActiveLyricIdx = this._applyLyricRollState(
+        this.els.transportLyricsRoll,
+        this._transportLyricRows,
+        scrollState.activeIndex,
+        scrollState.floatIndex,
+        20,
+        20,
+        this._lastTransportActiveLyricIdx
+      );
     }
 
     const fmt = (entry) => {
@@ -767,7 +762,11 @@ export class UIController {
           if (m.time <= pos + 0.05) activeMarker = m;
           else break;
         }
-        const badgeLabel = activeMarker?.label || lyricState.section || '';
+        const cueSection =
+          scrollState.activeIndex >= 0
+            ? timeline[scrollState.activeIndex]?.section || ''
+            : timeline[0]?.section || '';
+        const badgeLabel = activeMarker?.label || cueSection || '';
         this.els.stageSectionBadge.hidden = !badgeLabel;
         this.els.stageSectionBadge.textContent = badgeLabel;
       }
@@ -780,29 +779,17 @@ export class UIController {
         this.els.stageChordProgressFill.classList.toggle('is-imminent', imminent);
       }
       if (this.els.stageLyrics) {
-        this.els.stageLyrics.hidden = !lyricState.hasLyrics;
-        if (lyricState.hasLyrics && lyricKey !== this._lastStageLyricKey) {
-          this._lastStageLyricKey = lyricKey;
-          if (this.els.stageLyricCurrent) {
-            if (lyricState.currentLine) {
-              this.els.stageLyricCurrent.classList.remove('is-instrumental');
-              this._renderHighlightedLyricInto(
-                this.els.stageLyricCurrent,
-                lyricState.currentLine,
-                lyricState.col,
-                lyricState.nextCol,
-                'transport-lyric-hl'
-              );
-            } else {
-              this.els.stageLyricCurrent.classList.add('is-instrumental');
-              this.els.stageLyricCurrent.textContent = lyricState.section
-                ? `[${lyricState.section}]`
-                : '♪ Instrumental';
-            }
-          }
-          if (this.els.stageLyricNext) {
-            this.els.stageLyricNext.textContent = lyricState.nextLine ? `→ ${lyricState.nextLine}` : '';
-          }
+        this.els.stageLyrics.hidden = !hasLyrics;
+        if (hasLyrics) {
+          this._lastStageActiveLyricIdx = this._applyLyricRollState(
+            this.els.stageLyricsRoll,
+            this._stageLyricRows,
+            scrollState.activeIndex,
+            scrollState.floatIndex,
+            34,
+            34,
+            this._lastStageActiveLyricIdx
+          );
         }
       }
       if (this.els.stageChordNext1) {
@@ -813,8 +800,6 @@ export class UIController {
         this.els.stageChordNext2.textContent = n2.text;
         this.els.stageChordNext2.classList.toggle('is-no-chord', n2.nc || n2.empty);
       }
-    } else {
-      this._lastStageLyricKey = '';
     }
   }
 
@@ -914,10 +899,21 @@ export class UIController {
     this.els.btnDeleteClickCue.disabled = true;
 
     this.chordsVisible = true;
-    this._lastLyricKey = '';
-    this._lastLyricLine = '';
-    this._lastStageLyricKey = '';
+    this._lyricTimelineSig = '';
+    this._lyricTimeline = [];
+    this._transportLyricRows = [];
+    this._stageLyricRows = [];
+    this._lastTransportActiveLyricIdx = -2;
+    this._lastStageActiveLyricIdx = -2;
     if (this.els.transportLyrics) this.els.transportLyrics.hidden = true;
+    if (this.els.transportLyricsRoll) {
+      this.els.transportLyricsRoll.textContent = '';
+      this.els.transportLyricsRoll.style.transform = '';
+    }
+    if (this.els.stageLyricsRoll) {
+      this.els.stageLyricsRoll.textContent = '';
+      this.els.stageLyricsRoll.style.transform = '';
+    }
     if (this.els.chordPrompter) this.els.chordPrompter.hidden = true;
     if (this.els.btnToggleChords) {
       this.els.btnToggleChords.hidden = true;
