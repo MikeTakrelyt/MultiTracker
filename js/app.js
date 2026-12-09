@@ -5,7 +5,7 @@ import {
   isSongCached,
   syncDiskCacheIndex
 } from './audio-cache.js?v=20261204c';
-import { AudioEngine } from './audio-engine.js?v=20261208j';
+import { AudioEngine } from './audio-engine.js?v=20261209a';
 import { AuthService } from './auth.js?v=20261204c';
 import {
   attachSheetLyricsToChords,
@@ -14,11 +14,11 @@ import {
   extractLyricLinesFromSheet,
   parseChordSheet,
   transposeChordSheet
-} from './chords.js?v=20261208j';
+} from './chords.js?v=20261209a';
 import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, auth, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261204c';
-import { LibraryService } from './library.js?v=20261208j';
-import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261203c';
-import { UIController, formatTime } from './ui.js?v=20261208j';
+import { LibraryService } from './library.js?v=20261209a';
+import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261209a';
+import { UIController, formatTime } from './ui.js?v=20261209a';
 import { WaveformView } from './waveform.js?v=20261205a';
 
 const engine = new AudioEngine();
@@ -2339,6 +2339,53 @@ document.getElementById('btn-delete-preset').addEventListener('click', async () 
 
 document.getElementById('btn-click-l-band-r').addEventListener('click', () => {
   if (isApproved()) engine.setClickLBandR(!engine.clickLBandR);
+});
+
+document.getElementById('btn-normalize')?.addEventListener('click', () => {
+  if (!isApproved() || !engine.tracks.length) return;
+  const active = engine.setNormalizeEnabled(!engine.normalizeConfig.enabled);
+  const g = Number(engine.normalizeStats.appliedGainDb) || 0;
+  const sign = g >= 0 ? '+' : '−';
+  ui.showToast(
+    active
+      ? `Backing-Normalize aktiv (${sign}${Math.abs(g).toFixed(1)} dB)`
+      : 'Backing-Normalize deaktiviert'
+  );
+});
+
+document.getElementById('btn-click-boost')?.addEventListener('click', () => {
+  if (!isApproved() || !engine.tracks.length) return;
+  const nextDb = engine.cycleClickBoost();
+  ui.showToast(nextDb > 0 ? `Click-Boost: +${nextDb} dB` : 'Click-Boost: Aus');
+});
+
+document.getElementById('btn-norm-mode-lufs')?.addEventListener('click', () => {
+  if (!isApproved()) return;
+  engine.setNormalizeMode('lufs');
+});
+
+document.getElementById('btn-norm-mode-peak')?.addEventListener('click', () => {
+  if (!isApproved()) return;
+  engine.setNormalizeMode('peak');
+});
+
+document.getElementById('btn-norm-target-down')?.addEventListener('click', () => {
+  if (!isApproved()) return;
+  engine.adjustNormalizeTarget(-0.5);
+});
+
+document.getElementById('btn-norm-target-up')?.addEventListener('click', () => {
+  if (!isApproved()) return;
+  engine.adjustNormalizeTarget(0.5);
+});
+
+document.getElementById('norm-target-value')?.addEventListener('dblclick', () => {
+  if (!isApproved()) return;
+  const val = engine.resetNormalizeTarget();
+  if (val !== null) {
+    const unit = engine.normalizeConfig.mode === 'peak' ? 'dBFS' : 'LUFS';
+    ui.showToast(`Normalize-Zielwert auf ${val.toFixed(1)} ${unit} zurückgesetzt`);
+  }
 });
 
 document.getElementById('btn-reset-mix').addEventListener('click', () => {

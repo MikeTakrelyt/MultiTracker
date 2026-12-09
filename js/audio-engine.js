@@ -7,9 +7,25 @@ import {
   runWithConcurrency
 } from './audio-cache.js?v=20261204c';
 import { detectBpmFromTracks, roundBpm } from './bpm-detector.js?v=20261203c';
-import { normalizeAiLyricTimeline, normalizeChords } from './chords.js?v=20261208j';
+import { normalizeAiLyricTimeline, normalizeChords } from './chords.js?v=20261209a';
 import { auth, extractR2StemLocation, resolveProtectedStemUrl } from './firebase-config.js?v=20261204c';
-import { computeSongId, loadMix, saveMix } from './storage.js?v=20261203c';
+import {
+  CLICK_BOOST_STEPS,
+  MAX_TARGET_LUFS,
+  MAX_TARGET_PEAK,
+  MIN_TARGET_LUFS,
+  MIN_TARGET_PEAK,
+  analyzeBackingMixLoudness,
+  computeNormalizationGain,
+  dbToLinear
+} from './loudness.js?v=20261209a';
+import {
+  computeSongId,
+  loadMix,
+  loadNormalizeSettings,
+  saveMix,
+  saveNormalizeSettings
+} from './storage.js?v=20261209a';
 import {
   DEFAULT_UREI_CONFIG,
   computeUreiEventsInWindow,
@@ -214,6 +230,24 @@ export class AudioEngine extends EventTarget {
     this.masterVolume = 1.0; // 0.0 .. 2.0 (100% = 1.0)
     this.clickLBandR = false;
 
+    this.normalizeConfig = loadNormalizeSettings();
+    this.normalizeStats = {
+      lufs: -Infinity,
+      peakDbfs: -Infinity,
+      appliedGainDb: 0,
+      limitedByPeak: false,
+      activeTrackCount: 0
+    };
+    /** @type {GainNode|null} */
+    this.bandNormGain = null;
+    /** @type {DynamicsCompressorNode|null} */
+    this.bandLimiter = null;
+    /** @type {GainNode|null} */
+    this.clickBoostGain = null;
+    /** @type {DynamicsCompressorNode|null} */
+    this.clickLimiter = null;
+    this._normDebounceTimer = null;
+
     this.loopA = null;
     this.loopB = null;
     this.loopEnabled = false;
@@ -256,6 +290,26 @@ export class AudioEngine extends EventTarget {
       this.masterSplitter.connect(this.masterAnalyserL, 0);
       this.masterSplitter.connect(this.masterAnalyserR, 1);
 
+      this.bandNormGain = this.ctx.createGain();
+      this.bandNormGain.gain.value = 1.0;
+      this.bandLimiter = this.ctx.createDynamicsCompressor();
+      this.bandLimiter.threshold.value = -1.0;
+      this.bandLimiter.knee.value = 2.0;
+      this.bandLimiter.ratio.value = 20;
+      this.bandLimiter.attack.value = 0.002;
+      this.bandLimiter.release.value = 0.08;
+
+      this.clickBoostGain = this.ctx.createGain();
+      this.clickBoostGain.gain.value = dbToLinear(this.normalizeConfig.clickBoostDb || 0);
+      this.clickLimiter = this.ctx.createDynamicsCompressor();
+      this.clickLimiter.threshold.value = -0.5;
+      this.clickLimiter.knee.value = 1.0;
+      this.clickLimiter.ratio.value = 20;
+      this.clickLimiter.attack.value = 0.001;
+      this.clickLimiter.release.value = 0.05;
+
+      this._syncBusConnections();
+
       this.ureiGainNode = this.ctx.createGain();
       this.ureiGainNode.gain.value = 0;
       this.ureiAutoGainNode = this.ctx.createGain();
@@ -265,7 +319,7 @@ export class AudioEngine extends EventTarget {
 
       this.ureiGainNode.connect(this.ureiAutoGainNode);
       this.ureiAutoGainNode.connect(this.ureiPannerNode);
-      this.ureiPannerNode.connect(this.masterGain);
+      this.ureiPannerNode.connect(this.clickBoostGain);
       this._ureiBuffers = null;
       this._ureiSamplePromise = null;
     }
@@ -507,7 +561,6 @@ export class AudioEngine extends EventTarget {
 
       gainNode.connect(autoGainNode);
       autoGainNode.connect(pannerNode);
-      pannerNode.connect(this.masterGain);
 
       // Post-fader/post-automation stereo side-tap avoids (L+R)/2 mono downmix attenuation on panned stems
       autoGainNode.connect(meterSplitter);
@@ -520,7 +573,7 @@ export class AudioEngine extends EventTarget {
           ? regexMatches[idx]
           : idx === 0;
 
-      return {
+      const trackObj = {
         id: `track-${idx}`,
         index: idx,
         name: item.name,
@@ -540,6 +593,8 @@ export class AudioEngine extends EventTarget {
         pannerNode,
         meter: { peak: 0, hold: 0, holdUntil: 0, clipped: false }
       };
+      this._connectTrackToBus(trackObj);
+      return trackObj;
     });
 
     this.songId = computeSongId(this.tracks, this.manifestUrl);
@@ -608,8 +663,11 @@ export class AudioEngine extends EventTarget {
     }
 
     const cacheSource = meta.cacheSource || 'network';
+    this._syncBusConnections();
+    this._applyClickBoostGain(true);
     this._applyRoutingAndGains(true);
     this._syncPausedClickAutoGain();
+    this.recalculateNormalization({ immediate: true, emit: false });
     this.dispatchEvent(new CustomEvent('tracksloaded', { detail: { restoredMix, cacheSource } }));
     this.dispatchEvent(new CustomEvent('statechange'));
     return { restoredMix, cacheSource };
@@ -1809,9 +1867,174 @@ export class AudioEngine extends EventTarget {
     this._applyRoutingAndGains();
     this._rescheduleClickAutomationLive();
     this._rescheduleUreiLive();
+    this.recalculateNormalization({ immediate: false, emit: false });
     if (persist) this._persistMix();
     this.dispatchEvent(new CustomEvent('statechange'));
     return true;
+  }
+
+  // --- Normalization & Click-Boost Bus ---
+
+  _syncBusConnections() {
+    if (!this.ctx || !this.masterGain || !this.bandNormGain || !this.clickBoostGain) return;
+
+    try {
+      this.bandNormGain.disconnect();
+      this.bandLimiter?.disconnect();
+    } catch {
+      // Ignore disconnect errors during rewire.
+    }
+    if (this.normalizeConfig.enabled && this.normalizeConfig.limiterEnabled && this.bandLimiter) {
+      this.bandNormGain.connect(this.bandLimiter);
+      this.bandLimiter.connect(this.masterGain);
+    } else {
+      this.bandNormGain.connect(this.masterGain);
+    }
+
+    try {
+      this.clickBoostGain.disconnect();
+      this.clickLimiter?.disconnect();
+    } catch {
+      // Ignore disconnect errors during rewire.
+    }
+    if ((Number(this.normalizeConfig.clickBoostDb) || 0) > 0 && this.clickLimiter) {
+      this.clickBoostGain.connect(this.clickLimiter);
+      this.clickLimiter.connect(this.masterGain);
+    } else {
+      this.clickBoostGain.connect(this.masterGain);
+    }
+  }
+
+  _connectTrackToBus(track) {
+    if (!track?.pannerNode || !this.bandNormGain || !this.clickBoostGain) return;
+    try {
+      track.pannerNode.disconnect();
+    } catch {
+      // Ignore disconnect errors.
+    }
+    track.pannerNode.connect(track.isClick ? this.clickBoostGain : this.bandNormGain);
+  }
+
+  _applyClickBoostGain(immediate = false) {
+    if (!this.clickBoostGain || !this.ctx) return;
+    const boostLin = dbToLinear(this.normalizeConfig.clickBoostDb || 0);
+    const now = this.ctx.currentTime;
+    if (immediate) {
+      this.clickBoostGain.gain.setValueAtTime(boostLin, now);
+    } else {
+      this.clickBoostGain.gain.setTargetAtTime(boostLin, now, RAMP_TC);
+    }
+  }
+
+  recalculateNormalization({ immediate = false, emit = true } = {}) {
+    if (this._normDebounceTimer) {
+      window.clearTimeout(this._normDebounceTimer);
+      this._normDebounceTimer = null;
+    }
+
+    const stats = analyzeBackingMixLoudness(this.tracks, { clickLBandR: this.clickLBandR });
+    const result = computeNormalizationGain(stats, this.normalizeConfig);
+    this.normalizeStats = {
+      lufs: stats.lufs,
+      peakDbfs: stats.peakDbfs,
+      appliedGainDb: result.gainDb,
+      limitedByPeak: result.limitedByPeak,
+      activeTrackCount: stats.activeTrackCount
+    };
+
+    if (this.bandNormGain && this.ctx) {
+      const targetLinear = this.normalizeConfig.enabled ? result.gainLinear : 1.0;
+      const now = this.ctx.currentTime;
+      if (immediate) {
+        this.bandNormGain.gain.setValueAtTime(targetLinear, now);
+      } else {
+        this.bandNormGain.gain.setTargetAtTime(targetLinear, now, RAMP_TC);
+      }
+    }
+
+    if (emit) {
+      this.dispatchEvent(new CustomEvent('statechange'));
+    }
+    return this.normalizeStats;
+  }
+
+  _scheduleNormalizationRecalc({ immediate = false, debounceMs = 0 } = {}) {
+    if (this._normDebounceTimer) {
+      window.clearTimeout(this._normDebounceTimer);
+      this._normDebounceTimer = null;
+    }
+    if (debounceMs > 0) {
+      this._normDebounceTimer = window.setTimeout(() => {
+        this._normDebounceTimer = null;
+        this.recalculateNormalization({ immediate: false, emit: true });
+      }, debounceMs);
+      return;
+    }
+    this.recalculateNormalization({ immediate, emit: true });
+  }
+
+  setNormalizeEnabled(enabled) {
+    const next = Boolean(enabled);
+    if (this.normalizeConfig.enabled === next) return this.normalizeConfig.enabled;
+    this.normalizeConfig = { ...this.normalizeConfig, enabled: next };
+    saveNormalizeSettings(this.normalizeConfig);
+    this._syncBusConnections();
+    this.recalculateNormalization({ immediate: false, emit: true });
+    return next;
+  }
+
+  setNormalizeMode(mode) {
+    const next = mode === 'peak' ? 'peak' : 'lufs';
+    if (this.normalizeConfig.mode === next) return next;
+    this.normalizeConfig = { ...this.normalizeConfig, mode: next };
+    saveNormalizeSettings(this.normalizeConfig);
+    this.recalculateNormalization({ immediate: false, emit: true });
+    return next;
+  }
+
+  setNormalizeTarget(targetDb) {
+    const isPeak = this.normalizeConfig.mode === 'peak';
+    const min = isPeak ? MIN_TARGET_PEAK : MIN_TARGET_LUFS;
+    const max = isPeak ? MAX_TARGET_PEAK : MAX_TARGET_LUFS;
+    const num = Number(targetDb);
+    if (!Number.isFinite(num)) return null;
+    const stepped = Math.round(Math.max(min, Math.min(max, num)) * 2) / 2;
+    this.normalizeConfig = isPeak
+      ? { ...this.normalizeConfig, targetPeak: stepped }
+      : { ...this.normalizeConfig, targetLufs: stepped };
+    saveNormalizeSettings(this.normalizeConfig);
+    this.recalculateNormalization({ immediate: false, emit: true });
+    return stepped;
+  }
+
+  adjustNormalizeTarget(deltaDb) {
+    const isPeak = this.normalizeConfig.mode === 'peak';
+    const current = isPeak ? this.normalizeConfig.targetPeak : this.normalizeConfig.targetLufs;
+    return this.setNormalizeTarget(current + (Number(deltaDb) || 0));
+  }
+
+  resetNormalizeTarget() {
+    const isPeak = this.normalizeConfig.mode === 'peak';
+    return this.setNormalizeTarget(isPeak ? -1.0 : -14.0);
+  }
+
+  setClickBoostDb(db) {
+    const num = Number(db);
+    const valid = CLICK_BOOST_STEPS.includes(num) ? num : 0;
+    if (this.normalizeConfig.clickBoostDb === valid) return valid;
+    this.normalizeConfig = { ...this.normalizeConfig, clickBoostDb: valid };
+    saveNormalizeSettings(this.normalizeConfig);
+    this._syncBusConnections();
+    this._applyClickBoostGain(false);
+    this.dispatchEvent(new CustomEvent('statechange'));
+    return valid;
+  }
+
+  cycleClickBoost() {
+    const cur = Number(this.normalizeConfig.clickBoostDb) || 0;
+    const idx = CLICK_BOOST_STEPS.indexOf(cur);
+    const next = CLICK_BOOST_STEPS[(idx + 1) % CLICK_BOOST_STEPS.length];
+    return this.setClickBoostDb(next);
   }
 
   // --- Channel & Master Mix Controls ---
@@ -1826,6 +2049,9 @@ export class AudioEngine extends EventTarget {
     track.volume = Math.max(0, Math.min(1, value0to1));
     this._applyRoutingAndGains();
     this._persistMix();
+    if (!track.isClick) {
+      this._scheduleNormalizationRecalc({ debounceMs: 120 });
+    }
   }
 
   setTrackPan(trackId, panNeg1to1) {
@@ -1834,6 +2060,9 @@ export class AudioEngine extends EventTarget {
     track.pan = Math.max(-1, Math.min(1, panNeg1to1));
     this._applyRoutingAndGains();
     this._persistMix();
+    if (!track.isClick && !this.clickLBandR) {
+      this._scheduleNormalizationRecalc({ debounceMs: 120 });
+    }
   }
 
   toggleMute(trackId) {
@@ -1842,7 +2071,11 @@ export class AudioEngine extends EventTarget {
     track.mute = !track.mute;
     this._applyRoutingAndGains();
     this._persistMix();
-    this.dispatchEvent(new CustomEvent('statechange'));
+    if (!track.isClick) {
+      this._scheduleNormalizationRecalc({ immediate: false, debounceMs: 0 });
+    } else {
+      this.dispatchEvent(new CustomEvent('statechange'));
+    }
   }
 
   toggleSolo(trackId) {
@@ -1854,24 +2087,25 @@ export class AudioEngine extends EventTarget {
     }
     this._applyRoutingAndGains();
     this._persistMix();
-    this.dispatchEvent(new CustomEvent('statechange'));
+    this._scheduleNormalizationRecalc({ immediate: false, debounceMs: 0 });
   }
 
   toggleClickTrack(trackId) {
     const track = this._getTrack(trackId);
     if (!track) return;
     track.isClick = !track.isClick;
+    this._connectTrackToBus(track);
     this._applyRoutingAndGains();
     this._rescheduleClickAutomationLive();
     this._persistMix();
-    this.dispatchEvent(new CustomEvent('statechange'));
+    this._scheduleNormalizationRecalc({ immediate: false, debounceMs: 0 });
   }
 
   setClickLBandR(enabled) {
     this.clickLBandR = Boolean(enabled);
     this._applyRoutingAndGains();
     this._persistMix();
-    this.dispatchEvent(new CustomEvent('statechange'));
+    this._scheduleNormalizationRecalc({ immediate: false, debounceMs: 0 });
   }
 
   setMasterVolume(value0to2) {
@@ -1897,7 +2131,7 @@ export class AudioEngine extends EventTarget {
     this.clearClipIndicators();
     this._applyRoutingAndGains();
     this._persistMix();
-    this.dispatchEvent(new CustomEvent('statechange'));
+    this._scheduleNormalizationRecalc({ immediate: false, debounceMs: 0 });
   }
 
   isTrackAudible(track) {
@@ -2020,6 +2254,10 @@ export class AudioEngine extends EventTarget {
   }
 
   _teardownTracks() {
+    if (this._normDebounceTimer) {
+      window.clearTimeout(this._normDebounceTimer);
+      this._normDebounceTimer = null;
+    }
     this._stopActiveSources();
     for (const track of this.tracks) {
       try {
@@ -2041,6 +2279,13 @@ export class AudioEngine extends EventTarget {
       track.buffer = null;
     }
     this.tracks = [];
+    this.normalizeStats = {
+      lufs: -Infinity,
+      peakDbfs: -Infinity,
+      appliedGainDb: 0,
+      limitedByPeak: false,
+      activeTrackCount: 0
+    };
   }
 
   /**

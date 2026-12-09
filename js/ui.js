@@ -5,7 +5,7 @@ import {
   isNoChord,
   normalizeAiLyricTimeline,
   transposeChord
-} from './chords.js?v=20261208j';
+} from './chords.js?v=20261209a';
 
 const FIT_MIXER_STORAGE_KEY = 'multitracker:fit-mixer';
 
@@ -88,6 +88,10 @@ export class UIController {
       songBadge: document.getElementById('song-title-badge'),
       btnBackToLibrary: document.getElementById('btn-back-to-library'),
       btnClickMode: document.getElementById('btn-click-l-band-r'),
+      btnNormalize: document.getElementById('btn-normalize'),
+      btnNormalizeLabel: document.getElementById('btn-normalize-label'),
+      btnClickBoost: document.getElementById('btn-click-boost'),
+      btnClickBoostLabel: document.getElementById('btn-click-boost-label'),
       btnShareLink: document.getElementById('btn-share-link'),
       btnReset: document.getElementById('btn-reset'),
 
@@ -169,6 +173,13 @@ export class UIController {
       masterHoldR: document.getElementById('master-hold-r'),
       masterClipR: document.getElementById('master-clip-r'),
       masterRoutingBadge: document.getElementById('master-routing-badge'),
+      masterNormalizeBox: document.getElementById('master-normalize-box'),
+      btnNormModeLufs: document.getElementById('btn-norm-mode-lufs'),
+      btnNormModePeak: document.getElementById('btn-norm-mode-peak'),
+      btnNormTargetDown: document.getElementById('btn-norm-target-down'),
+      btnNormTargetUp: document.getElementById('btn-norm-target-up'),
+      normTargetValue: document.getElementById('norm-target-value'),
+      normStatusReadout: document.getElementById('norm-status-readout'),
 
       toastRegion: document.getElementById('toast-region')
     };
@@ -301,6 +312,8 @@ export class UIController {
     this.els.songBadge.hidden = false;
     this.els.btnBackToLibrary.hidden = false;
     this.els.btnClickMode.disabled = false;
+    if (this.els.btnNormalize) this.els.btnNormalize.disabled = false;
+    if (this.els.btnClickBoost) this.els.btnClickBoost.disabled = false;
     this.els.btnReset.disabled = false;
     this.els.btnShareLink.hidden = !this.engine.manifestUrl;
 
@@ -499,11 +512,12 @@ export class UIController {
     this.els.playIcon.textContent = this.engine.isPlaying ? '⏸' : '▶';
     this.els.playLabel.textContent = this.engine.isPlaying ? 'Pause' : 'Play';
 
-    // Click L / Band R
+    // Click L / Band R, Normalize & Click Boost
     const splitOn = this.engine.clickLBandR;
     this.els.btnClickMode.setAttribute('aria-pressed', String(splitOn));
     this.els.masterRoutingBadge.textContent = splitOn ? 'Click L / Band R' : 'Stereo Normal';
     this.els.masterRoutingBadge.classList.toggle('is-split', splitOn);
+    this._syncNormalizeUi();
 
     // Loop controls
     this.els.loopATime.textContent =
@@ -843,6 +857,16 @@ export class UIController {
     this.els.btnBackToLibrary.hidden = true;
     this.els.btnClickMode.disabled = true;
     this.els.btnClickMode.setAttribute('aria-pressed', 'false');
+    if (this.els.btnNormalize) {
+      this.els.btnNormalize.disabled = true;
+      this.els.btnNormalize.setAttribute('aria-pressed', 'false');
+    }
+    if (this.els.btnClickBoost) {
+      this.els.btnClickBoost.disabled = true;
+      this.els.btnClickBoost.setAttribute('aria-pressed', 'false');
+    }
+    if (this.els.normStatusReadout) this.els.normStatusReadout.textContent = '—';
+    this._syncNormalizeUi();
     this.els.btnReset.disabled = true;
     this.els.btnShareLink.hidden = true;
     this.els.timeCurrent.textContent = '00:00.0';
@@ -899,6 +923,60 @@ export class UIController {
     if (this.els.btnChordEdit) this.els.btnChordEdit.hidden = true;
     if (this.els.btnChordEditorToolbar) this.els.btnChordEditorToolbar.hidden = true;
     if (this.els.chordStageDialog?.open) this.els.chordStageDialog.close();
+  }
+
+  _syncNormalizeUi() {
+    const cfg = this.engine.normalizeConfig || {};
+    const stats = this.engine.normalizeStats || {};
+    const enabled = Boolean(cfg.enabled);
+    const isPeak = cfg.mode === 'peak';
+    const gainDb = Number(stats.appliedGainDb) || 0;
+    const gainText = `${gainDb >= 0 ? '+' : '−'}${Math.abs(gainDb).toFixed(1)} dB`;
+
+    if (this.els.btnNormalize) {
+      this.els.btnNormalize.setAttribute('aria-pressed', String(enabled));
+    }
+    if (this.els.btnNormalizeLabel) {
+      this.els.btnNormalizeLabel.textContent =
+        enabled && stats.activeTrackCount > 0 ? `Normalize ${gainText}` : 'Normalize';
+    }
+
+    const boostDb = Number(cfg.clickBoostDb) || 0;
+    if (this.els.btnClickBoost) {
+      this.els.btnClickBoost.setAttribute('aria-pressed', String(boostDb > 0));
+    }
+    if (this.els.btnClickBoostLabel) {
+      this.els.btnClickBoostLabel.textContent = boostDb > 0 ? `Click +${boostDb} dB` : 'Click Boost';
+    }
+
+    if (this.els.masterNormalizeBox) {
+      this.els.masterNormalizeBox.classList.toggle('is-active', enabled);
+    }
+    if (this.els.btnNormModeLufs) {
+      this.els.btnNormModeLufs.setAttribute('aria-pressed', String(!isPeak));
+    }
+    if (this.els.btnNormModePeak) {
+      this.els.btnNormModePeak.setAttribute('aria-pressed', String(isPeak));
+    }
+    if (this.els.normTargetValue) {
+      const target = isPeak ? Number(cfg.targetPeak ?? -1.0) : Number(cfg.targetLufs ?? -14.0);
+      const sign = target > 0 ? '+' : target < 0 ? '−' : '';
+      const unit = isPeak ? 'dBFS' : 'LUFS';
+      this.els.normTargetValue.textContent = `${sign}${Math.abs(target).toFixed(1)} ${unit}`;
+    }
+    if (this.els.normStatusReadout) {
+      if (!stats.activeTrackCount) {
+        this.els.normStatusReadout.textContent = '—';
+      } else {
+        const measured = isPeak ? stats.peakDbfs : stats.lufs;
+        const measuredStr = Number.isFinite(measured)
+          ? `${measured >= 0 ? '+' : '−'}${Math.abs(measured).toFixed(1)}`
+          : '-∞';
+        this.els.normStatusReadout.textContent = enabled
+          ? `Ist ${measuredStr} • ${gainText}`
+          : `Ist ${measuredStr} ${isPeak ? 'dBFS' : 'LUFS'}`;
+      }
+    }
   }
 
   _renderMarkerChips(selectedSection) {

@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#0b0e14">
   <title>MultiTracker – Web Audio Stem Player</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e14'/%3E%3Crect x='12' y='18' width='8' height='28' rx='3' fill='%2338bdf8'/%3E%3Crect x='28' y='10' width='8' height='44' rx='3' fill='%2322c55e'/%3E%3Crect x='44' y='24' width='8' height='22' rx='3' fill='%23f59e0b'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./css/styles.css?v=20261208j">
-  <script type="module" src="./js/app.js?v=20261208j"></script>
+  <link rel="stylesheet" href="./css/styles.css?v=20261209a">
+  <script type="module" src="./js/app.js?v=20261209a"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -45,6 +45,30 @@
           >
             <span class="mode-dot" aria-hidden="true"></span>
             <span>Click L / Band R</span>
+          </button>
+
+          <button
+            type="button"
+            id="btn-normalize"
+            class="btn btn-mode btn-mode-norm"
+            aria-pressed="false"
+            disabled
+            title="Alle aktiven Backing-Spuren (ohne Click) automatisch auf die eingestellte Ziellautheit normalisieren"
+          >
+            <span class="mode-dot" aria-hidden="true"></span>
+            <span id="btn-normalize-label">Normalize</span>
+          </button>
+
+          <button
+            type="button"
+            id="btn-click-boost"
+            class="btn btn-mode btn-mode-boost"
+            aria-pressed="false"
+            disabled
+            title="Separaten Click-Bus verstärken (Aus → +3 → +6 → +9 → +12 dB)"
+          >
+            <span class="mode-dot" aria-hidden="true"></span>
+            <span id="btn-click-boost-label">Click Boost</span>
           </button>
 
           <button
@@ -518,6 +542,19 @@
 
             <div class="master-routing-summary" id="master-routing-badge">
               Stereo Normal
+            </div>
+
+            <div id="master-normalize-box" class="master-normalize-box" aria-label="Backing-Normalisierung">
+              <div class="norm-mode-toggle" role="group" aria-label="Normalize Messmodus">
+                <button type="button" id="btn-norm-mode-lufs" class="norm-mode-btn" aria-pressed="true" title="Empfundene Lautheit (ITU-R BS.1770 LUFS)">LUFS</button>
+                <button type="button" id="btn-norm-mode-peak" class="norm-mode-btn" aria-pressed="false" title="Spitzenpegel (dBFS Peak)">Peak</button>
+              </div>
+              <div class="norm-stepper">
+                <button type="button" id="btn-norm-target-down" class="norm-step-btn" title="Zielwert 0,5 dB leiser">−</button>
+                <span id="norm-target-value" class="norm-target-value mono" title="Doppelklick = Standardwert">−14.0 LUFS</span>
+                <button type="button" id="btn-norm-target-up" class="norm-step-btn" title="Zielwert 0,5 dB lauter">+</button>
+              </div>
+              <div id="norm-status-readout" class="norm-status-readout mono" title="Gemessene Backing-Lautheit und aktive Korrektur">—</div>
             </div>
 
             <div class="strip-fader-meter">

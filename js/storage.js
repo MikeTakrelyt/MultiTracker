@@ -1,5 +1,15 @@
 const STORAGE_PREFIX = 'multitracker:mix:v1:';
 const PRESETS_PREFIX = 'multitracker:private-presets:v1:';
+const NORMALIZE_STORAGE_KEY = 'multitracker:normalize:v1';
+
+export const DEFAULT_NORMALIZE_SETTINGS = {
+  enabled: false,
+  mode: 'lufs',
+  targetLufs: -14.0,
+  targetPeak: -1.0,
+  limiterEnabled: true,
+  clickBoostDb: 0
+};
 
 /**
  * Generates a deterministic FNV-1a 32-bit hex fingerprint for a song.
@@ -86,5 +96,49 @@ export function saveLocalPrivatePresets(songKey, presets) {
     window.localStorage.setItem(`${PRESETS_PREFIX}${songKey}`, JSON.stringify(presets || []));
   } catch {
     // Ignore storage quota errors.
+  }
+}
+
+function clampNormalizeNumber(val, min, max, fallback) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  const clamped = Math.max(min, Math.min(max, num));
+  return Math.round(clamped * 2) / 2;
+}
+
+export function loadNormalizeSettings() {
+  try {
+    const raw = window.localStorage.getItem(NORMALIZE_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_NORMALIZE_SETTINGS };
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_NORMALIZE_SETTINGS };
+    const validBoost = [0, 3, 6, 9, 12];
+    const boostRaw = Number(parsed.clickBoostDb);
+    return {
+      enabled: Boolean(parsed.enabled),
+      mode: parsed.mode === 'peak' ? 'peak' : 'lufs',
+      targetLufs: clampNormalizeNumber(parsed.targetLufs, -24.0, -6.0, DEFAULT_NORMALIZE_SETTINGS.targetLufs),
+      targetPeak: clampNormalizeNumber(parsed.targetPeak, -12.0, -0.5, DEFAULT_NORMALIZE_SETTINGS.targetPeak),
+      limiterEnabled: typeof parsed.limiterEnabled === 'boolean' ? parsed.limiterEnabled : true,
+      clickBoostDb: validBoost.includes(boostRaw) ? boostRaw : 0
+    };
+  } catch {
+    return { ...DEFAULT_NORMALIZE_SETTINGS };
+  }
+}
+
+export function saveNormalizeSettings(settings) {
+  if (!settings || typeof settings !== 'object') return;
+  try {
+    window.localStorage.setItem(NORMALIZE_STORAGE_KEY, JSON.stringify({
+      enabled: Boolean(settings.enabled),
+      mode: settings.mode === 'peak' ? 'peak' : 'lufs',
+      targetLufs: clampNormalizeNumber(settings.targetLufs, -24.0, -6.0, DEFAULT_NORMALIZE_SETTINGS.targetLufs),
+      targetPeak: clampNormalizeNumber(settings.targetPeak, -12.0, -0.5, DEFAULT_NORMALIZE_SETTINGS.targetPeak),
+      limiterEnabled: typeof settings.limiterEnabled === 'boolean' ? settings.limiterEnabled : true,
+      clickBoostDb: [0, 3, 6, 9, 12].includes(Number(settings.clickBoostDb)) ? Number(settings.clickBoostDb) : 0
+    }));
+  } catch {
+    // Ignore storage quota errors cleanly.
   }
 }
