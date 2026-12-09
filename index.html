@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#0b0e14">
   <title>MultiTracker – Web Audio Stem Player</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e14'/%3E%3Crect x='12' y='18' width='8' height='28' rx='3' fill='%2338bdf8'/%3E%3Crect x='28' y='10' width='8' height='44' rx='3' fill='%2322c55e'/%3E%3Crect x='44' y='24' width='8' height='22' rx='3' fill='%23f59e0b'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./css/styles.css?v=20261209a">
-  <script type="module" src="./js/app.js?v=20261209a"></script>
+  <link rel="stylesheet" href="./css/styles.css?v=20261209b">
+  <script type="module" src="./js/app.js?v=20261209b"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -510,6 +510,15 @@
               </button>
               <button
                 type="button"
+                id="btn-song-stems-toolbar"
+                class="btn btn-sm btn-secondary"
+                hidden
+                title="Stems dieses Songs hinzufügen, entfernen oder sortieren (Admin)"
+              >
+                Stems
+              </button>
+              <button
+                type="button"
                 id="btn-fit-mixer"
                 class="btn btn-sm btn-fit-mixer"
                 aria-pressed="true"
@@ -945,6 +954,55 @@
           </div>
         </div>
       </div>
+    </div>
+  </dialog>
+
+  <!-- Native Modal Dialog for Admin Stem Management (Add, Remove, Rename, Reorder) -->
+  <dialog id="song-stems-dialog" class="modal-dialog modal-dialog-lg" closedby="any" aria-labelledby="song-stems-dialog-title">
+    <div class="dialog-card">
+      <div class="dialog-header">
+        <h1 id="song-stems-dialog-title">Stems bearbeiten</h1>
+        <button type="button" id="btn-close-stems-dialog" class="btn btn-ghost btn-sm" aria-label="Stems-Dialog schließen">✕</button>
+      </div>
+
+      <form id="song-stems-form" class="dialog-body">
+        <div class="stems-dialog-meta">
+          <strong id="stems-dialog-song-title">Song</strong>
+          <span id="stems-dialog-count" class="stems-dialog-count mono">0 / 32 Stems</span>
+        </div>
+
+        <div id="stems-dialog-list" class="stems-editor-list" role="list" aria-label="Stems des Songs"></div>
+
+        <div class="stems-editor-toolbar">
+          <input
+            type="file"
+            id="stems-dialog-file-input"
+            accept="audio/*,.mp3,.wav,.ogg,.opus,.flac,.m4a,.aac"
+            multiple
+            hidden
+          >
+          <button type="button" id="btn-stems-add-files" class="btn btn-secondary btn-sm">
+            + Stems hinzufügen
+          </button>
+        </div>
+
+        <div id="stems-upload-progress" class="upload-progress" hidden>
+          <div class="loading-row">
+            <span id="stems-upload-label">Lade Stems hoch…</span>
+            <span id="stems-upload-percent" class="mono">0 %</span>
+          </div>
+          <div class="progress-track">
+            <div id="stems-upload-bar" class="progress-fill" style="width: 0%"></div>
+          </div>
+        </div>
+
+        <p id="stems-dialog-error" class="dialog-error" role="alert" hidden></p>
+
+        <div class="dialog-actions">
+          <button type="button" id="btn-cancel-stems-dialog" class="btn btn-ghost">Abbrechen</button>
+          <button type="submit" id="btn-save-stems-dialog" class="btn btn-primary">Speichern</button>
+        </div>
+      </form>
     </div>
   </dialog>
 </body>

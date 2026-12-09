@@ -7,7 +7,7 @@ import {
   runWithConcurrency
 } from './audio-cache.js?v=20261204c';
 import { detectBpmFromTracks, roundBpm } from './bpm-detector.js?v=20261203c';
-import { normalizeAiLyricTimeline, normalizeChords } from './chords.js?v=20261209a';
+import { normalizeAiLyricTimeline, normalizeChords } from './chords.js?v=20261209b';
 import { auth, extractR2StemLocation, resolveProtectedStemUrl } from './firebase-config.js?v=20261204c';
 import {
   CLICK_BOOST_STEPS,
@@ -18,14 +18,14 @@ import {
   analyzeBackingMixLoudness,
   computeNormalizationGain,
   dbToLinear
-} from './loudness.js?v=20261209a';
+} from './loudness.js?v=20261209b';
 import {
   computeSongId,
   loadMix,
   loadNormalizeSettings,
   saveMix,
   saveNormalizeSettings
-} from './storage.js?v=20261209a';
+} from './storage.js?v=20261209b';
 import {
   DEFAULT_UREI_CONFIG,
   computeUreiEventsInWindow,
@@ -462,7 +462,8 @@ export class AudioEngine extends EventTarget {
           name: displayName,
           buffer,
           r2Key: extractR2StemLocation(entry.url)?.key || null,
-          click: typeof entry.click === 'boolean' ? entry.click : undefined
+          click: typeof entry.click === 'boolean' ? entry.click : undefined,
+          defaultMute: Boolean(entry.defaultMute)
         };
       }
     );
@@ -582,7 +583,7 @@ export class AudioEngine extends EventTarget {
         duration: item.buffer.duration,
         volume: 1.0, // 0 .. 2.0
         pan: 0.0,    // -1 .. +1
-        mute: false,
+        mute: Boolean(item.defaultMute),
         solo: false,
         isClick,
         gainNode,

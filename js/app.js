@@ -5,7 +5,7 @@ import {
   isSongCached,
   syncDiskCacheIndex
 } from './audio-cache.js?v=20261204c';
-import { AudioEngine } from './audio-engine.js?v=20261209a';
+import { AudioEngine } from './audio-engine.js?v=20261209b';
 import { AuthService } from './auth.js?v=20261204c';
 import {
   attachSheetLyricsToChords,
@@ -14,11 +14,11 @@ import {
   extractLyricLinesFromSheet,
   parseChordSheet,
   transposeChordSheet
-} from './chords.js?v=20261209a';
+} from './chords.js?v=20261209b';
 import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, auth, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261204c';
-import { LibraryService } from './library.js?v=20261209a';
-import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261209a';
-import { UIController, formatTime } from './ui.js?v=20261209a';
+import { LibraryService } from './library.js?v=20261209b';
+import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261209b';
+import { UIController, formatTime } from './ui.js?v=20261209b';
 import { WaveformView } from './waveform.js?v=20261205a';
 
 const engine = new AudioEngine();
@@ -79,6 +79,7 @@ const btnResendVerify = document.getElementById('btn-resend-verify');
 // Dialogs & Docked Panels
 const adminDialog = document.getElementById('admin-dialog');
 const presetDialog = document.getElementById('preset-dialog');
+const songStemsDialog = document.getElementById('song-stems-dialog');
 const chordStageDialog = document.getElementById('chord-stage-dialog');
 const chordEditorPanel = document.getElementById('chord-editor-panel');
 
@@ -575,6 +576,14 @@ function renderSongList(containerEl, songs, { errorText = '', emptyText, isPriva
     actions.appendChild(btnLoad);
 
     if (currentAuth.isAdmin) {
+      const btnStems = document.createElement('button');
+      btnStems.type = 'button';
+      btnStems.className = 'btn btn-secondary btn-sm';
+      btnStems.textContent = 'Stems';
+      btnStems.title = 'Stems hinzufügen, entfernen oder sortieren';
+      btnStems.addEventListener('click', () => openSongStemsDialog(song));
+      actions.appendChild(btnStems);
+
       const btnVis = document.createElement('button');
       btnVis.type = 'button';
       btnVis.className = isPrivateList ? 'btn btn-accent btn-sm' : 'btn btn-ghost btn-sm';
@@ -2590,3 +2599,288 @@ async function maybeAutoLoadManifestFromUrl() {
     ui.hideLoading();
   }
 }
+
+// --- Admin Stem Management Dialog (Song List + Active Player) ---
+const songStemsForm = document.getElementById('song-stems-form');
+const stemsDialogSongTitle = document.getElementById('stems-dialog-song-title');
+const stemsDialogCount = document.getElementById('stems-dialog-count');
+const stemsDialogList = document.getElementById('stems-dialog-list');
+const stemsDialogFileInput = document.getElementById('stems-dialog-file-input');
+const btnStemsAddFiles = document.getElementById('btn-stems-add-files');
+const stemsUploadProgress = document.getElementById('stems-upload-progress');
+const stemsUploadLabel = document.getElementById('stems-upload-label');
+const stemsUploadPercent = document.getElementById('stems-upload-percent');
+const stemsUploadBar = document.getElementById('stems-upload-bar');
+const stemsDialogError = document.getElementById('stems-dialog-error');
+const btnSaveStemsDialog = document.getElementById('btn-save-stems-dialog');
+const btnCancelStemsDialog = document.getElementById('btn-cancel-stems-dialog');
+const btnCloseStemsDialog = document.getElementById('btn-close-stems-dialog');
+
+const STEMS_CLICK_HINT_REGEX = /click|klick|metronom|cue|count/i;
+let stemsDialogSong = null;
+let stemsDialogItems = [];
+let stemsDialogRemoved = [];
+let stemsDialogSaving = false;
+
+function renderStemsDialogList() {
+  if (!stemsDialogList) return;
+  stemsDialogList.innerHTML = '';
+  if (stemsDialogCount) {
+    stemsDialogCount.textContent = `${stemsDialogItems.length} / 32 Stems`;
+  }
+  if (btnStemsAddFiles) {
+    btnStemsAddFiles.disabled = stemsDialogSaving || stemsDialogItems.length >= 32;
+  }
+
+  stemsDialogItems.forEach((item, idx) => {
+    const row = document.createElement('div');
+    row.className = 'stems-editor-row';
+    row.setAttribute('role', 'listitem');
+
+    const moveWrap = document.createElement('div');
+    moveWrap.className = 'stems-editor-move';
+
+    const btnUp = document.createElement('button');
+    btnUp.type = 'button';
+    btnUp.className = 'btn btn-ghost btn-sm';
+    btnUp.textContent = '↑';
+    btnUp.title = 'Nach oben verschieben';
+    btnUp.disabled = stemsDialogSaving || idx === 0;
+    btnUp.addEventListener('click', () => {
+      if (idx <= 0 || stemsDialogSaving) return;
+      [stemsDialogItems[idx - 1], stemsDialogItems[idx]] = [stemsDialogItems[idx], stemsDialogItems[idx - 1]];
+      renderStemsDialogList();
+    });
+
+    const btnDown = document.createElement('button');
+    btnDown.type = 'button';
+    btnDown.className = 'btn btn-ghost btn-sm';
+    btnDown.textContent = '↓';
+    btnDown.title = 'Nach unten verschieben';
+    btnDown.disabled = stemsDialogSaving || idx === stemsDialogItems.length - 1;
+    btnDown.addEventListener('click', () => {
+      if (idx >= stemsDialogItems.length - 1 || stemsDialogSaving) return;
+      [stemsDialogItems[idx], stemsDialogItems[idx + 1]] = [stemsDialogItems[idx + 1], stemsDialogItems[idx]];
+      renderStemsDialogList();
+    });
+
+    moveWrap.append(btnUp, btnDown);
+
+    const nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.className = 'text-input stems-editor-name';
+    nameInput.value = item.name;
+    nameInput.maxLength = 80;
+    nameInput.required = true;
+    nameInput.disabled = stemsDialogSaving;
+    nameInput.ariaLabel = `Spurname für Stem ${idx + 1}`;
+    nameInput.addEventListener('input', () => {
+      item.name = nameInput.value;
+    });
+
+    row.append(moveWrap, nameInput);
+
+    if (item.isNew) {
+      const newBadge = document.createElement('span');
+      newBadge.className = 'stems-new-badge';
+      newBadge.textContent = 'Neu';
+      row.appendChild(newBadge);
+    }
+
+    const btnClk = document.createElement('button');
+    btnClk.type = 'button';
+    btnClk.className = 'stems-pill-btn is-click';
+    btnClk.textContent = 'CLK';
+    btnClk.title = 'Als Click-/Metronom-Spur markieren';
+    btnClk.disabled = stemsDialogSaving;
+    btnClk.setAttribute('aria-pressed', String(Boolean(item.click)));
+    btnClk.addEventListener('click', () => {
+      item.click = !item.click;
+      btnClk.setAttribute('aria-pressed', String(Boolean(item.click)));
+    });
+
+    const btnMute = document.createElement('button');
+    btnMute.type = 'button';
+    btnMute.className = 'stems-pill-btn is-mute';
+    btnMute.textContent = 'Stumm';
+    btnMute.title = 'Beim Laden standardmäßig stummschalten (für Alternativ-Spuren)';
+    btnMute.disabled = stemsDialogSaving;
+    btnMute.setAttribute('aria-pressed', String(Boolean(item.defaultMute)));
+    btnMute.addEventListener('click', () => {
+      item.defaultMute = !item.defaultMute;
+      btnMute.setAttribute('aria-pressed', String(Boolean(item.defaultMute)));
+    });
+
+    const btnDel = document.createElement('button');
+    btnDel.type = 'button';
+    btnDel.className = 'btn btn-ghost btn-sm';
+    btnDel.textContent = '✕';
+    btnDel.title = stemsDialogItems.length <= 1 ? 'Mindestens 1 Stem erforderlich' : 'Stem entfernen';
+    btnDel.disabled = stemsDialogSaving || stemsDialogItems.length <= 1;
+    btnDel.addEventListener('click', () => {
+      if (stemsDialogSaving || stemsDialogItems.length <= 1) return;
+      const [removed] = stemsDialogItems.splice(idx, 1);
+      if (removed && !removed.isNew) {
+        stemsDialogRemoved.push(removed);
+      }
+      renderStemsDialogList();
+    });
+
+    row.append(btnClk, btnMute, btnDel);
+    stemsDialogList.appendChild(row);
+  });
+}
+
+function closeSongStemsDialog() {
+  if (stemsDialogSaving) return;
+  stemsDialogSong = null;
+  stemsDialogItems = [];
+  stemsDialogRemoved = [];
+  if (stemsDialogFileInput) stemsDialogFileInput.value = '';
+  if (songStemsDialog?.open) songStemsDialog.close();
+}
+
+function openSongStemsDialog(song) {
+  if (!isApproved() || !currentAuth.isAdmin || !song?.id || !songStemsDialog) return;
+  stemsDialogSong = song;
+  stemsDialogItems = (Array.isArray(song.stems) ? song.stems : []).map((s, idx) => ({
+    isNew: false,
+    name: String(s?.name || `Spur ${idx + 1}`),
+    url: s?.url || null,
+    storagePath: s?.storagePath || null,
+    click: Boolean(s?.click),
+    defaultMute: Boolean(s?.defaultMute)
+  }));
+  stemsDialogRemoved = [];
+  stemsDialogSaving = false;
+
+  if (stemsDialogSongTitle) stemsDialogSongTitle.textContent = song.title || 'Song';
+  if (stemsDialogError) stemsDialogError.hidden = true;
+  if (stemsUploadProgress) stemsUploadProgress.hidden = true;
+  if (btnSaveStemsDialog) {
+    btnSaveStemsDialog.disabled = false;
+    btnSaveStemsDialog.textContent = 'Speichern';
+  }
+  if (btnCancelStemsDialog) btnCancelStemsDialog.disabled = false;
+  if (btnCloseStemsDialog) btnCloseStemsDialog.disabled = false;
+  if (stemsDialogFileInput) stemsDialogFileInput.value = '';
+
+  renderStemsDialogList();
+  songStemsDialog.showModal();
+}
+
+document.getElementById('btn-song-stems-toolbar')?.addEventListener('click', () => {
+  if (!isApproved() || !currentAuth.isAdmin || !engine.bandSongId) return;
+  const currentSong =
+    lastBandSongs.find((s) => s.id === engine.bandSongId) ||
+    lastPrivateSongs.find((s) => s.id === engine.bandSongId);
+  if (!currentSong) {
+    ui.showToast('Song-Metadaten nicht in der Bibliothek gefunden');
+    return;
+  }
+  openSongStemsDialog(currentSong);
+});
+
+btnStemsAddFiles?.addEventListener('click', () => {
+  if (!stemsDialogSaving) stemsDialogFileInput?.click();
+});
+
+stemsDialogFileInput?.addEventListener('change', () => {
+  if (!stemsDialogFileInput.files?.length) return;
+  if (stemsDialogError) stemsDialogError.hidden = true;
+
+  const incoming = Array.from(stemsDialogFileInput.files)
+    .filter((f) => f && f.size > 0)
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+
+  const remainingSlots = Math.max(0, 32 - stemsDialogItems.length);
+  if (incoming.length > remainingSlots && stemsDialogError) {
+    stemsDialogError.textContent = `Maximal 32 Stems pro Song möglich (${remainingSlots} Plätze frei).`;
+    stemsDialogError.hidden = false;
+  }
+
+  for (const file of incoming.slice(0, remainingSlots)) {
+    const cleanName = file.name.replace(/\.[^.]+$/, '').slice(0, 80) || 'Neue Spur';
+    stemsDialogItems.push({
+      isNew: true,
+      file,
+      name: cleanName,
+      click: STEMS_CLICK_HINT_REGEX.test(cleanName),
+      defaultMute: false
+    });
+  }
+
+  stemsDialogFileInput.value = '';
+  renderStemsDialogList();
+});
+
+btnCancelStemsDialog?.addEventListener('click', closeSongStemsDialog);
+btnCloseStemsDialog?.addEventListener('click', closeSongStemsDialog);
+
+songStemsForm?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!isApproved() || !currentAuth.isAdmin || !stemsDialogSong || stemsDialogSaving) return;
+  if (stemsDialogError) stemsDialogError.hidden = true;
+
+  if (!stemsDialogItems.length) {
+    if (stemsDialogError) {
+      stemsDialogError.textContent = 'Mindestens ein Stem muss vorhanden sein.';
+      stemsDialogError.hidden = false;
+    }
+    return;
+  }
+
+  const targetSong = stemsDialogSong;
+  const hasNewUploads = stemsDialogItems.some((s) => s.isNew && s.file instanceof File);
+
+  stemsDialogSaving = true;
+  if (btnSaveStemsDialog) {
+    btnSaveStemsDialog.disabled = true;
+    btnSaveStemsDialog.textContent = hasNewUploads ? 'Lädt hoch…' : 'Speichert…';
+  }
+  if (btnCancelStemsDialog) btnCancelStemsDialog.disabled = true;
+  if (btnCloseStemsDialog) btnCloseStemsDialog.disabled = true;
+  if (hasNewUploads && stemsUploadProgress) {
+    stemsUploadProgress.hidden = false;
+    stemsUploadLabel.textContent = 'Starte Upload…';
+    stemsUploadPercent.textContent = '0 %';
+    stemsUploadBar.style.width = '0%';
+  }
+  renderStemsDialogList();
+
+  try {
+    const updatedSong = await libraryService.saveUpdatedSongStems(targetSong, {
+      stagedStems: stemsDialogItems,
+      removedStems: stemsDialogRemoved,
+      onProgress: ({ current, total, label }) => {
+        if (!stemsUploadProgress) return;
+        const pct = total > 0 ? Math.min(100, Math.round((current / total) * 100)) : 0;
+        stemsUploadLabel.textContent = label;
+        stemsUploadPercent.textContent = `${pct} %`;
+        stemsUploadBar.style.width = `${pct}%`;
+      }
+    });
+
+    stemsDialogSaving = false;
+    closeSongStemsDialog();
+    ui.showToast('Stems gespeichert');
+
+    if (engine.bandSongId === updatedSong.id) {
+      await loadBandSong(updatedSong);
+    }
+  } catch (err) {
+    stemsDialogSaving = false;
+    if (btnSaveStemsDialog) {
+      btnSaveStemsDialog.disabled = false;
+      btnSaveStemsDialog.textContent = 'Speichern';
+    }
+    if (btnCancelStemsDialog) btnCancelStemsDialog.disabled = false;
+    if (btnCloseStemsDialog) btnCloseStemsDialog.disabled = false;
+    if (stemsUploadProgress) stemsUploadProgress.hidden = true;
+    if (stemsDialogError) {
+      stemsDialogError.textContent = err?.message || 'Stems konnten nicht gespeichert werden.';
+      stemsDialogError.hidden = false;
+    }
+    renderStemsDialogList();
+  }
+});

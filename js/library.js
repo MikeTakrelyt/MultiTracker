@@ -29,8 +29,8 @@ import {
   runWithConcurrency,
   storagePathToCacheUrl
 } from './audio-cache.js?v=20261204c';
-import { stemNameFromUrl } from './audio-engine.js?v=20261209a';
-import { serializeChordsForFirestore } from './chords.js?v=20261209a';
+import { stemNameFromUrl } from './audio-engine.js?v=20261209b';
+import { serializeChordsForFirestore } from './chords.js?v=20261209b';
 import {
   COLLECTIONS,
   STORAGE_ROOT,
@@ -43,6 +43,77 @@ import {
 
 const CLICK_NAME_REGEX = /click|klick|metronom|cue|count/i;
 const ACTIVITY_TYPES = new Set(['app_open', 'song_open', 'song_play', 'preset_save']);
+
+/**
+ * Generates a sanitized filename that never collides case-insensitively with `existingFilenames`
+ * so newly uploaded stems get distinct immutable cache URLs.
+ * @param {string} rawFilename
+ * @param {Array<string>} [existingFilenames]
+ * @returns {string}
+ */
+export function makeCollisionSafeFilename(rawFilename, existingFilenames = []) {
+  const cleanRaw = String(rawFilename || '').trim() || 'stem.mp3';
+  const sanitized = cleanRaw
+    .replace(/[/\\]+/g, '_')
+    .replace(/[^\w.\-() ]+/g, '_')
+    .trim() || 'stem.mp3';
+
+  const used = new Set(
+    (Array.isArray(existingFilenames) ? existingFilenames : [])
+      .map((n) => String(n || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  if (!used.has(sanitized.toLowerCase())) {
+    return sanitized;
+  }
+
+  const dotIdx = sanitized.lastIndexOf('.');
+  const base = dotIdx > 0 ? sanitized.slice(0, dotIdx) : sanitized;
+  const ext = dotIdx > 0 ? sanitized.slice(dotIdx) : '';
+
+  let counter = 2;
+  while (counter < 1000) {
+    const candidate = `${base}_${counter}${ext}`;
+    if (!used.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+    counter += 1;
+  }
+  return `${base}_${Date.now()}${ext}`;
+}
+
+/**
+ * Validates and serializes staged song stems (`1..32`) into compact Firestore stem entries.
+ * @param {Array<object>} stems
+ * @returns {Array<object>}
+ */
+export function serializeStemsForFirestore(stems) {
+  if (!Array.isArray(stems) || !stems.length) {
+    throw new Error('Mindestens ein Stem muss im Song verbleiben.');
+  }
+  if (stems.length > 32) {
+    throw new Error('Maximal 32 Stems pro Song erlaubt.');
+  }
+
+  return stems.map((s, idx) => {
+    const name = String(s?.name || '').trim().slice(0, 80) || `Spur ${idx + 1}`;
+    const out = {
+      name,
+      click: Boolean(s?.click)
+    };
+    if (s?.url) {
+      out.url = String(s.url);
+    } else if (s?.storagePath) {
+      out.storagePath = String(s.storagePath);
+    } else {
+      throw new Error(`Stem „${name}“ hat keine gültige Datei-Quelle.`);
+    }
+    if (s?.defaultMute) {
+      out.defaultMute = true;
+    }
+    return out;
+  });
+}
 
 function serializeCombinedMarkers(markers, clickCues = []) {
   const structureList = (Array.isArray(markers) ? markers : []).map((m) => ({
@@ -557,6 +628,188 @@ export class LibraryService {
   }
 
   /**
+   * Updates the ordered stems of an existing song (Admin only):
+   * uploads staged new audio files into the song's R2 folder (or Firebase Storage),
+   * updates Firestore `stems`, deletes removed audio files best-effort, and clears RAM cache.
+   */
+  async saveUpdatedSongStems(song, { stagedStems, removedStems = [], onProgress = () => {} }) {
+    if (!song?.id) {
+      throw new Error('Song-ID fehlt.');
+    }
+    if (!Array.isArray(stagedStems) || !stagedStems.length) {
+      throw new Error('Mindestens ein Stem muss im Song verbleiben.');
+    }
+    if (stagedStems.length > 32) {
+      throw new Error('Maximal 32 Stems pro Song erlaubt.');
+    }
+
+    const sourceCol = this._songCollection(song.collectionName || song.visibility || 'band');
+    const newItems = stagedStems.filter((s) => s?.file instanceof File);
+    const workerUrl = getR2UploadWorkerUrl();
+    const isStorageSong = song.storageType === 'storage';
+
+    let idToken = null;
+    const needsWorkerAuth =
+      (!isStorageSong && newItems.length > 0) ||
+      removedStems.some((r) => Boolean(extractR2StemLocation(r?.url)?.key));
+
+    if (needsWorkerAuth) {
+      if (!workerUrl) {
+        throw new Error('Keine Cloudflare-R2-Worker-URL konfiguriert.');
+      }
+      if (!auth.currentUser) {
+        throw new Error('Nicht angemeldet.');
+      }
+      idToken = await auth.currentUser.getIdToken();
+    }
+
+    const uploadedByItem = new Map();
+
+    if (newItems.length > 0) {
+      if (isStorageSong) {
+        for (let i = 0; i < newItems.length; i += 1) {
+          const item = newItems[i];
+          const safeName = makeCollisionSafeFilename(
+            item.file.name,
+            stagedStems.map((s) => (s.storagePath ? s.storagePath.split('/').pop() : s.name))
+          );
+          const storagePath = `${STORAGE_ROOT}/${song.id}/${Date.now()}_${safeName}`;
+          const fileRef = ref(storage, storagePath);
+          await new Promise((resolve, reject) => {
+            const task = uploadBytesResumable(fileRef, item.file, {
+              contentType: item.file.type || 'application/octet-stream'
+            });
+            task.on(
+              'state_changed',
+              (snap) => {
+                const ratio = snap.totalBytes ? snap.bytesTransferred / snap.totalBytes : 0;
+                onProgress({
+                  current: i + ratio,
+                  total: newItems.length,
+                  label: `Upload: ${item.file.name}`
+                });
+              },
+              (err) => reject(err),
+              () => resolve()
+            );
+          });
+          uploadedByItem.set(item, { storagePath });
+        }
+      } else {
+        let folder = null;
+        const existingFilenames = [];
+        for (const s of [...stagedStems, ...(Array.isArray(removedStems) ? removedStems : [])]) {
+          const loc = extractR2StemLocation(s?.url);
+          if (loc?.folder && !folder) folder = loc.folder;
+          if (loc?.filename) existingFilenames.push(loc.filename);
+        }
+
+        if (!folder) {
+          onProgress({ current: 0, total: newItems.length, label: 'Erstelle R2-Song-Ordner…' });
+          const folderRes = await fetch(`${workerUrl}/folder`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${idToken}`
+            },
+            body: JSON.stringify({ title: song.title || 'Song' })
+          });
+          if (!folderRes.ok) {
+            const errBody = await folderRes.json().catch(() => ({}));
+            throw new Error(errBody.error || `Worker-Fehler (${folderRes.status}) beim Erstellen des Ordners.`);
+          }
+          const folderData = await folderRes.json();
+          folder = folderData.folder;
+        }
+
+        for (let i = 0; i < newItems.length; i += 1) {
+          const item = newItems[i];
+          const uniqueFilename = makeCollisionSafeFilename(item.file.name, existingFilenames);
+          existingFilenames.push(uniqueFilename);
+          const uploadUrl = `${workerUrl}/upload?folder=${encodeURIComponent(folder)}&filename=${encodeURIComponent(uniqueFilename)}`;
+
+          const res = await new Promise((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', uploadUrl);
+            xhr.setRequestHeader('Authorization', `Bearer ${idToken}`);
+            xhr.setRequestHeader('Content-Type', item.file.type || 'application/octet-stream');
+
+            xhr.upload.onprogress = (evt) => {
+              const ratio = evt.lengthComputable && evt.total > 0 ? evt.loaded / evt.total : 0;
+              onProgress({
+                current: i + ratio,
+                total: newItems.length,
+                label: `R2 Upload (${folder}): ${item.file.name}`
+              });
+            };
+
+            xhr.onload = () => {
+              let parsed = {};
+              try {
+                parsed = JSON.parse(xhr.responseText || '{}');
+              } catch {
+                // Ignore non-JSON body.
+              }
+              if (xhr.status >= 200 && xhr.status < 300 && parsed.url) {
+                resolve(parsed);
+              } else {
+                reject(new Error(parsed.error || `R2-Upload fehlgeschlagen (HTTP ${xhr.status}) für „${item.file.name}“.`));
+              }
+            };
+
+            xhr.onerror = () => {
+              reject(new Error(`Netzwerk- oder CORS-Fehler beim Upload von „${item.file.name}“ nach Cloudflare R2.`));
+            };
+
+            xhr.send(item.file);
+          });
+
+          uploadedByItem.set(item, { url: res.url });
+        }
+      }
+    }
+
+    const resolvedStems = stagedStems.map((item) => {
+      const uploaded = uploadedByItem.get(item);
+      if (uploaded?.url) {
+        return { ...item, url: uploaded.url };
+      }
+      if (uploaded?.storagePath) {
+        return { ...item, storagePath: uploaded.storagePath };
+      }
+      return item;
+    });
+
+    const finalStems = serializeStemsForFirestore(resolvedStems);
+    await updateDoc(doc(db, sourceCol, song.id), {
+      stems: finalStems,
+      updatedAt: serverTimestamp()
+    });
+
+    // Best-effort cleanup of removed stem files after Firestore succeeded
+    if (Array.isArray(removedStems) && removedStems.length) {
+      await Promise.allSettled(
+        removedStems.map(async (rem) => {
+          if (rem?.storagePath) {
+            await deleteObject(ref(storage, rem.storagePath));
+            return;
+          }
+          const loc = extractR2StemLocation(rem?.url);
+          if (loc?.key && workerUrl && idToken) {
+            await fetch(`${workerUrl}/stem/${loc.key}`, {
+              method: 'DELETE',
+              headers: { Authorization: `Bearer ${idToken}` }
+            });
+          }
+        })
+      );
+    }
+
+    decodedSongCache.deleteBySongId(song.id);
+    return { ...song, stems: finalStems };
+  }
+
+  /**
    * Saves song structure markers and Click-On/Off cues onto a protected Firestore song document (Admin only).
    * @param {string} songId
    * @param {Array<{id: string, label: string, time: number, color: string}>} markers
@@ -789,7 +1042,8 @@ export class LibraryService {
         return {
           name: label,
           buffer,
-          click: typeof stem.click === 'boolean' ? stem.click : undefined
+          click: typeof stem.click === 'boolean' ? stem.click : undefined,
+          defaultMute: Boolean(stem.defaultMute)
         };
       }
     );

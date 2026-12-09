@@ -709,6 +709,15 @@ export default {
       return jsonResponse({ ok: true, deletedCount }, 200, request, env);
     }
 
+    if (request.method === 'DELETE' && path.startsWith('/stem/')) {
+      const key = validateStemKey(path.slice('/stem/'.length));
+      if (!key) {
+        return jsonResponse({ error: 'Ungültiger Stem-Pfad.' }, 400, request, env);
+      }
+      await env.STEMS_BUCKET.delete(key);
+      return jsonResponse({ ok: true, key }, 200, request, env);
+    }
+
     return jsonResponse({ error: 'Route nicht gefunden.' }, 404, request, env);
   }
 };
