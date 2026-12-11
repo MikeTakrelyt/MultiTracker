@@ -1,9 +1,9 @@
-import { loadRecorderSettings, saveRecorderSettings } from './storage.js?v=20261211d';
+import { loadRecorderSettings, saveRecorderSettings } from './storage.js?v=20261211e';
 import { Mp3Encoder } from './vendor/lamejs.js';
 
 export const CROSSFADE_SEC = 0.02;
 const MIN_CLIP_DURATION_SEC = 0.05;
-const WORKLET_URL = './js/recorder-worklet.js?v=20261211d';
+const WORKLET_URL = './js/recorder-worklet.js?v=20261211e';
 
 const NORM_TARGET_RMS = Math.pow(10, -14 / 20);
 const NORM_CEILING = Math.pow(10, -1.0 / 20);
@@ -394,6 +394,44 @@ export function encodePcmToMp3Bytes(channelData, sampleRate, { kbps = 192 } = {}
 
 export function encodePcmToMp3Blob(channelData, sampleRate, options = {}) {
   return new Blob([encodePcmToMp3Bytes(channelData, sampleRate, options)], { type: 'audio/mpeg' });
+}
+
+/**
+ * Measures the roundtrip encode+decode filterbank delay (in ms) introduced by LAME MP3
+ * encoding + browser decodeAudioData without a Xing/LAME trim header.
+ * Returns a positive integer ms (0..120) or 0 if unavailable.
+ */
+export async function measureMp3RoundtripDelayMs(ctx, sampleRate = 48000, { kbps = 192 } = {}) {
+  if (!ctx || typeof ctx.decodeAudioData !== 'function') return 0;
+  try {
+    const sr = Math.max(8000, Math.round(Number(sampleRate) || ctx.sampleRate || 48000));
+    const totalSamples = Math.round(0.15 * sr);
+    const impulseIdx = Math.round(0.05 * sr);
+    const mono = new Float32Array(totalSamples);
+    mono[impulseIdx] = 1.0;
+
+    const mp3Bytes = encodePcmToMp3Bytes([mono], sr, { kbps });
+    const copyBuf = mp3Bytes.buffer.slice(mp3Bytes.byteOffset, mp3Bytes.byteOffset + mp3Bytes.byteLength);
+    const decoded = await ctx.decodeAudioData(copyBuf);
+    const ch = decoded.getChannelData(0);
+
+    let peakIdx = 0;
+    let peakVal = 0;
+    for (let i = 0; i < ch.length; i += 1) {
+      const av = Math.abs(ch[i]);
+      if (av > peakVal) {
+        peakVal = av;
+        peakIdx = i;
+      }
+    }
+    if (peakVal < 0.05) return 0;
+
+    const delaySec = peakIdx / decoded.sampleRate - impulseIdx / sr;
+    const delayMs = Math.round(delaySec * 1000);
+    return delayMs >= 0 && delayMs <= 120 ? delayMs : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /**

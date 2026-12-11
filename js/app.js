@@ -5,7 +5,7 @@ import {
   isSongCached,
   syncDiskCacheIndex
 } from './audio-cache.js?v=20261204c';
-import { AudioEngine } from './audio-engine.js?v=20261211d';
+import { AudioEngine } from './audio-engine.js?v=20261211e';
 import { AuthService } from './auth.js?v=20261204c';
 import {
   attachSheetLyricsToChords,
@@ -14,12 +14,12 @@ import {
   extractLyricLinesFromSheet,
   parseChordSheet,
   transposeChordSheet
-} from './chords.js?v=20261211d';
+} from './chords.js?v=20261211e';
 import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, auth, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261204c';
-import { LibraryService } from './library.js?v=20261211d';
-import { RecorderEngine } from './recorder-engine.js?v=20261211d';
-import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261211d';
-import { UIController, formatTime } from './ui.js?v=20261211d';
+import { LibraryService } from './library.js?v=20261211e';
+import { RecorderEngine, measureMp3RoundtripDelayMs } from './recorder-engine.js?v=20261211e';
+import { loadLocalPrivatePresets, loadMix, saveLocalPrivatePresets, saveMix } from './storage.js?v=20261211e';
+import { UIController, formatTime } from './ui.js?v=20261211e';
 import { WaveformView } from './waveform.js?v=20261205a';
 
 const engine = new AudioEngine();
@@ -2697,6 +2697,54 @@ function renderStemsDialogList() {
       row.appendChild(newBadge);
     }
 
+    const offsetBox = document.createElement('div');
+    offsetBox.className = 'stems-offset-box';
+    offsetBox.title = 'Timing-Versatz (− ms = früher, + ms = später; Shift = 1 ms, Doppelklick = 0 ms)';
+    item.offsetMs = Number.isFinite(Number(item.offsetMs))
+      ? Math.max(-250, Math.min(250, Math.round(Number(item.offsetMs))))
+      : 0;
+
+    const btnOffMinus = document.createElement('button');
+    btnOffMinus.type = 'button';
+    btnOffMinus.className = 'btn-offset-step';
+    btnOffMinus.textContent = '−';
+    btnOffMinus.disabled = stemsDialogSaving;
+
+    const offsetVal = document.createElement('span');
+    offsetVal.className = 'stems-offset-val mono';
+
+    const btnOffPlus = document.createElement('button');
+    btnOffPlus.type = 'button';
+    btnOffPlus.className = 'btn-offset-step';
+    btnOffPlus.textContent = '+';
+    btnOffPlus.disabled = stemsDialogSaving;
+
+    const syncOffsetBadge = () => {
+      const ms = item.offsetMs || 0;
+      offsetVal.textContent = ms > 0 ? `+${ms}ms` : `${ms}ms`;
+      offsetBox.classList.toggle('is-shifted', ms !== 0);
+    };
+    syncOffsetBadge();
+
+    btnOffMinus.addEventListener('click', (e) => {
+      if (stemsDialogSaving) return;
+      const step = e.shiftKey ? 1 : 5;
+      item.offsetMs = Math.max(-250, Math.min(250, (item.offsetMs || 0) - step));
+      syncOffsetBadge();
+    });
+    btnOffPlus.addEventListener('click', (e) => {
+      if (stemsDialogSaving) return;
+      const step = e.shiftKey ? 1 : 5;
+      item.offsetMs = Math.max(-250, Math.min(250, (item.offsetMs || 0) + step));
+      syncOffsetBadge();
+    });
+    offsetVal.addEventListener('dblclick', () => {
+      if (stemsDialogSaving) return;
+      item.offsetMs = 0;
+      syncOffsetBadge();
+    });
+    offsetBox.append(btnOffMinus, offsetVal, btnOffPlus);
+
     const btnClk = document.createElement('button');
     btnClk.type = 'button';
     btnClk.className = 'stems-pill-btn is-click';
@@ -2736,7 +2784,7 @@ function renderStemsDialogList() {
       renderStemsDialogList();
     });
 
-    row.append(btnClk, btnMute, btnDel);
+    row.append(offsetBox, btnClk, btnMute, btnDel);
     stemsDialogList.appendChild(row);
   });
 }
@@ -2753,14 +2801,26 @@ function closeSongStemsDialog() {
 function openSongStemsDialog(song) {
   if (!isApproved() || !currentAuth.isAdmin || !song?.id || !songStemsDialog) return;
   stemsDialogSong = song;
-  stemsDialogItems = (Array.isArray(song.stems) ? song.stems : []).map((s, idx) => ({
-    isNew: false,
-    name: String(s?.name || `Spur ${idx + 1}`),
-    url: s?.url || null,
-    storagePath: s?.storagePath || null,
-    click: Boolean(s?.click),
-    defaultMute: Boolean(s?.defaultMute)
-  }));
+  const liveTracks = engine.bandSongId === song.id ? engine.tracks : [];
+  stemsDialogItems = (Array.isArray(song.stems) ? song.stems : []).map((s, idx) => {
+    const sName = String(s?.name || `Spur ${idx + 1}`);
+    const liveMatch =
+      liveTracks[idx]?.name === sName
+        ? liveTracks[idx]
+        : liveTracks.find((t) => t.name === sName);
+    const rawOffset = liveMatch ? liveMatch.offsetMs : s?.offsetMs;
+    return {
+      isNew: false,
+      name: sName,
+      url: s?.url || null,
+      storagePath: s?.storagePath || null,
+      click: Boolean(s?.click),
+      defaultMute: Boolean(s?.defaultMute),
+      offsetMs: Number.isFinite(Number(rawOffset))
+        ? Math.max(-250, Math.min(250, Math.round(Number(rawOffset))))
+        : 0
+    };
+  });
   stemsDialogRemoved = [];
   stemsDialogSaving = false;
 
@@ -2816,7 +2876,8 @@ stemsDialogFileInput?.addEventListener('change', () => {
       file,
       name: cleanName,
       click: STEMS_CLICK_HINT_REGEX.test(cleanName),
-      defaultMute: false
+      defaultMute: false,
+      offsetMs: 0
     });
   }
 
@@ -2876,6 +2937,25 @@ songStemsForm?.addEventListener('submit', async (e) => {
     ui.showToast('Stems gespeichert');
 
     if (engine.bandSongId === updatedSong.id) {
+      if (engine.songId) {
+        const savedMix = loadMix(engine.songId);
+        if (savedMix && Array.isArray(savedMix.tracks)) {
+          const stemOffsets = new Map(
+            (Array.isArray(updatedSong.stems) ? updatedSong.stems : []).map((s) => [
+              s.name,
+              Number.isFinite(Number(s.offsetMs))
+                ? Math.max(-250, Math.min(250, Math.round(Number(s.offsetMs))))
+                : 0
+            ])
+          );
+          for (const tr of savedMix.tracks) {
+            if (stemOffsets.has(tr.name)) {
+              tr.offsetMs = stemOffsets.get(tr.name);
+            }
+          }
+          saveMix(engine.songId, savedMix);
+        }
+      }
       await loadBandSong(updatedSong);
     }
   } catch (err) {
@@ -3346,6 +3426,11 @@ btnRecSaveStem?.addEventListener('click', async () => {
     // Allow browser to paint encoding state before synchronous MP3 encoding
     await new Promise((r) => window.setTimeout(r, 20));
     const file = recorder.renderFinalFile({ trackName, format, normalizeExport });
+    const mp3DelayMs =
+      format === 'mp3'
+        ? await measureMp3RoundtripDelayMs(engine.ctx, engine.ctx?.sampleRate || 48000)
+        : 0;
+    const autoOffsetMs = mp3DelayMs > 0 ? -mp3DelayMs : 0;
 
     const stagedStems = [
       ...(Array.isArray(currentSong.stems) ? currentSong.stems : []),
@@ -3354,7 +3439,8 @@ btnRecSaveStem?.addEventListener('click', async () => {
         file,
         name: trackName,
         click: false,
-        defaultMute
+        defaultMute,
+        offsetMs: autoOffsetMs
       }
     ];
 
@@ -3376,7 +3462,8 @@ btnRecSaveStem?.addEventListener('click', async () => {
     btnRecSaveStem.textContent = '💾 Als neue Spur speichern';
     closeRecorderPanel({ keepClips: false });
     if (recTrackNameInput) recTrackNameInput.value = '';
-    ui.showToast(`Neue Spur „${trackName}“ (${format.toUpperCase()}) gespeichert`);
+    const timingNote = autoOffsetMs !== 0 ? `, Auto-Timing ${autoOffsetMs} ms` : '';
+    ui.showToast(`Neue Spur „${trackName}“ (${format.toUpperCase()}${timingNote}) gespeichert`);
     await loadBandSong(updatedSong);
   } catch (err) {
     recSaving = false;

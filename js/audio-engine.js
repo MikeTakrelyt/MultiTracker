@@ -7,7 +7,7 @@ import {
   runWithConcurrency
 } from './audio-cache.js?v=20261204c';
 import { detectBpmFromTracks, roundBpm } from './bpm-detector.js?v=20261203c';
-import { normalizeAiLyricTimeline, normalizeChords } from './chords.js?v=20261211d';
+import { normalizeAiLyricTimeline, normalizeChords } from './chords.js?v=20261211e';
 import { auth, extractR2StemLocation, resolveProtectedStemUrl } from './firebase-config.js?v=20261204c';
 import {
   CLICK_BOOST_STEPS,
@@ -18,14 +18,14 @@ import {
   analyzeBackingMixLoudness,
   computeNormalizationGain,
   dbToLinear
-} from './loudness.js?v=20261211d';
+} from './loudness.js?v=20261211e';
 import {
   computeSongId,
   loadMix,
   loadNormalizeSettings,
   saveMix,
   saveNormalizeSettings
-} from './storage.js?v=20261211d';
+} from './storage.js?v=20261211e';
 import {
   DEFAULT_UREI_CONFIG,
   computeUreiEventsInWindow,
@@ -41,6 +41,22 @@ const CLICK_AUTO_FADE_SEC = 0.015;
 const UREI_LOOKAHEAD_SEC = 0.16;
 const UREI_TICK_MS = 25;
 const PEAK_HOLD_MS = 1200;
+export const MAX_TRACK_OFFSET_MS = 250;
+
+export function clampTrackOffsetMs(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(-MAX_TRACK_OFFSET_MS, Math.min(MAX_TRACK_OFFSET_MS, Math.round(n)));
+}
+
+export function computeTrackStartTiming(startWhen, songOffset, offsetMs, trackDuration) {
+  const deltaSec = clampTrackOffsetMs(offsetMs) / 1000;
+  const rawBufOffset = songOffset - deltaSec;
+  const playWhen = rawBufOffset < 0 ? startWhen + (-rawBufOffset) : startWhen;
+  const bufOffset = Math.max(0, rawBufOffset);
+  if (bufOffset >= trackDuration) return null;
+  return { playWhen, bufOffset };
+}
 
 /**
  * Normalizes a list of ClickOn / ClickOff cues sorted by ascending time.
@@ -587,6 +603,8 @@ export class AudioEngine extends EventTarget {
         mute: Boolean(item.defaultMute),
         solo: false,
         isClick,
+        offsetMs: clampTrackOffsetMs(item.offsetMs),
+        defaultOffsetMs: clampTrackOffsetMs(item.offsetMs),
         gainNode,
         autoGainNode,
         meterSplitter,
@@ -698,6 +716,9 @@ export class AudioEngine extends EventTarget {
         if (typeof match.mute === 'boolean') track.mute = match.mute;
         if (typeof match.solo === 'boolean') track.solo = match.solo;
         if (typeof match.isClick === 'boolean') track.isClick = match.isClick;
+        if (typeof match.offsetMs === 'number' && Number.isFinite(match.offsetMs)) {
+          track.offsetMs = clampTrackOffsetMs(match.offsetMs);
+        }
         applied = true;
       }
     }
@@ -732,7 +753,8 @@ export class AudioEngine extends EventTarget {
         pan: t.pan,
         mute: t.mute,
         solo: t.solo,
-        isClick: t.isClick
+        isClick: t.isClick,
+        offsetMs: clampTrackOffsetMs(t.offsetMs)
       }))
     });
   }
@@ -799,34 +821,87 @@ export class AudioEngine extends EventTarget {
     this.dispatchEvent(new CustomEvent('statechange'));
   }
 
+  _createTrackSourceEntry(track, playWhen, bufOffset, token) {
+    const source = this.ctx.createBufferSource();
+    source.buffer = track.buffer;
+    source.connect(track.gainNode);
+
+    const entry = { source, track, ended: false };
+    source.onended = () => {
+      if (token !== this._playbackToken) return;
+      entry.ended = true;
+      if (this._scheduledLoop && this._scheduledLoop.token === token) return;
+      if (!this.isLoopActive() && this._activeSources.every((s) => s.ended)) {
+        this.isPlaying = false;
+        this.pauseOffset = 0;
+        this.baseOffset = 0;
+        this._activeSources = [];
+        this._stopUreiScheduler();
+        this.dispatchEvent(new CustomEvent('ended'));
+        this.dispatchEvent(new CustomEvent('statechange'));
+      }
+    };
+
+    source.start(playWhen, bufOffset);
+    return entry;
+  }
+
   _spawnSourceBatch(startWhen, offset, token) {
     const batch = [];
     for (const track of this.tracks) {
-      if (offset >= track.buffer.duration) continue;
-      const source = this.ctx.createBufferSource();
-      source.buffer = track.buffer;
-      source.connect(track.gainNode);
-
-      const entry = { source, track, ended: false };
-      source.onended = () => {
-        if (token !== this._playbackToken) return;
-        entry.ended = true;
-        if (this._scheduledLoop && this._scheduledLoop.token === token) return;
-        if (!this.isLoopActive() && this._activeSources.every((s) => s.ended)) {
-          this.isPlaying = false;
-          this.pauseOffset = 0;
-          this.baseOffset = 0;
-          this._activeSources = [];
-          this._stopUreiScheduler();
-          this.dispatchEvent(new CustomEvent('ended'));
-          this.dispatchEvent(new CustomEvent('statechange'));
-        }
-      };
-
-      source.start(startWhen, offset);
-      batch.push(entry);
+      const timing = computeTrackStartTiming(startWhen, offset, track.offsetMs, track.buffer.duration);
+      if (!timing) continue;
+      batch.push(this._createTrackSourceEntry(track, timing.playWhen, timing.bufOffset, token));
     }
     return batch;
+  }
+
+  _resyncTrackSourceLive(track) {
+    if (!this.isPlaying || !this.ctx || !track?.buffer) return;
+    if (this._scheduledLoop) {
+      this._cancelPendingLoop();
+      return;
+    }
+
+    const switchWhen = this.ctx.currentTime + 0.015;
+    const songPosAtSwitch = Math.min(
+      this.duration,
+      this.baseOffset + Math.max(0, switchWhen - this.startContextTime)
+    );
+
+    const idx = this._activeSources.findIndex((s) => s.track === track);
+    if (idx !== -1) {
+      const old = this._activeSources[idx];
+      old.source.onended = () => {
+        try {
+          old.source.disconnect();
+        } catch {
+          // Ignore disconnect errors.
+        }
+      };
+      try {
+        old.source.stop(switchWhen);
+      } catch {
+        // Ignore already-stopped source errors.
+      }
+      this._activeSources.splice(idx, 1);
+    }
+
+    const timing = computeTrackStartTiming(
+      switchWhen,
+      songPosAtSwitch,
+      track.offsetMs,
+      track.buffer.duration
+    );
+    if (timing) {
+      const entry = this._createTrackSourceEntry(
+        track,
+        timing.playWhen,
+        timing.bufOffset,
+        this._playbackToken
+      );
+      this._activeSources.push(entry);
+    }
   }
 
   pause() {
@@ -1847,7 +1922,8 @@ export class AudioEngine extends EventTarget {
         pan: Math.round(t.pan * 1000) / 1000,
         mute: Boolean(t.mute),
         solo: Boolean(t.solo),
-        isClick: Boolean(t.isClick)
+        isClick: Boolean(t.isClick),
+        offsetMs: clampTrackOffsetMs(t.offsetMs)
       }))
     };
   }
@@ -1879,11 +1955,19 @@ export class AudioEngine extends EventTarget {
   }
 
   applySnapshot(snapshot, { presetKey = '', applyMarkers = true, applyBpm = true, persist = true } = {}) {
+    const prevOffsets = new Map(this.tracks.map((t) => [t, clampTrackOffsetMs(t.offsetMs)]));
     if (!this._applySnapshotData(snapshot, { applyMarkers, applyBpm })) return false;
     this.activePresetKey = presetKey;
     this._applyRoutingAndGains();
     this._rescheduleClickAutomationLive();
     this._rescheduleUreiLive();
+    if (this.isPlaying) {
+      for (const track of this.tracks) {
+        if (clampTrackOffsetMs(track.offsetMs) !== prevOffsets.get(track)) {
+          this._resyncTrackSourceLive(track);
+        }
+      }
+    }
     this.recalculateNormalization({ immediate: false, emit: false });
     if (persist) this._persistMix();
     this.dispatchEvent(new CustomEvent('statechange'));
@@ -2082,6 +2166,20 @@ export class AudioEngine extends EventTarget {
     }
   }
 
+  setTrackOffsetMs(trackId, offsetMs) {
+    const track = this._getTrack(trackId);
+    if (!track) return 0;
+    const next = clampTrackOffsetMs(offsetMs);
+    if (next === clampTrackOffsetMs(track.offsetMs)) return next;
+    track.offsetMs = next;
+    if (this.isPlaying) {
+      this._resyncTrackSourceLive(track);
+    }
+    this._persistMix();
+    this.dispatchEvent(new CustomEvent('statechange'));
+    return next;
+  }
+
   toggleMute(trackId) {
     const track = this._getTrack(trackId);
     if (!track) return;
@@ -2139,14 +2237,23 @@ export class AudioEngine extends EventTarget {
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(1.0, this.ctx.currentTime, RAMP_TC);
     }
+    const prevOffsets = new Map(this.tracks.map((t) => [t, clampTrackOffsetMs(t.offsetMs)]));
     for (const track of this.tracks) {
       track.volume = 1.0;
       track.pan = 0.0;
       track.mute = false;
       track.solo = false;
+      track.offsetMs = clampTrackOffsetMs(track.defaultOffsetMs);
     }
     this.clearClipIndicators();
     this._applyRoutingAndGains();
+    if (this.isPlaying) {
+      for (const track of this.tracks) {
+        if (track.offsetMs !== prevOffsets.get(track)) {
+          this._resyncTrackSourceLive(track);
+        }
+      }
+    }
     this._persistMix();
     this._scheduleNormalizationRecalc({ immediate: false, debounceMs: 0 });
   }

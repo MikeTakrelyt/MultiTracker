@@ -29,8 +29,8 @@ import {
   runWithConcurrency,
   storagePathToCacheUrl
 } from './audio-cache.js?v=20261204c';
-import { stemNameFromUrl } from './audio-engine.js?v=20261211d';
-import { serializeChordsForFirestore } from './chords.js?v=20261211d';
+import { stemNameFromUrl } from './audio-engine.js?v=20261211e';
+import { serializeChordsForFirestore } from './chords.js?v=20261211e';
 import {
   COLLECTIONS,
   STORAGE_ROOT,
@@ -110,6 +110,12 @@ export function serializeStemsForFirestore(stems) {
     }
     if (s?.defaultMute) {
       out.defaultMute = true;
+    }
+    const offsetMs = Number.isFinite(Number(s?.offsetMs))
+      ? Math.max(-250, Math.min(250, Math.round(Number(s.offsetMs))))
+      : 0;
+    if (offsetMs !== 0) {
+      out.offsetMs = offsetMs;
     }
     return out;
   });
@@ -1043,7 +1049,10 @@ export class LibraryService {
           name: label,
           buffer,
           click: typeof stem.click === 'boolean' ? stem.click : undefined,
-          defaultMute: Boolean(stem.defaultMute)
+          defaultMute: Boolean(stem.defaultMute),
+          offsetMs: Number.isFinite(Number(stem.offsetMs))
+            ? Math.max(-250, Math.min(250, Math.round(Number(stem.offsetMs))))
+            : 0
         };
       }
     );

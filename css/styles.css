@@ -2654,6 +2654,69 @@ input[type="range"].fader-input::-moz-range-thumb {
   color: var(--text-secondary);
 }
 
+.strip-offset {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px;
+  padding: 2px 3px;
+  border-radius: 5px;
+  background: #0b1017;
+  border: 1px solid var(--border-subtle);
+}
+
+.strip-offset.is-shifted {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.1);
+}
+
+.btn-offset-step {
+  padding: 0 4px;
+  min-width: 18px;
+  height: 18px;
+  line-height: 16px;
+  border-radius: 3px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.btn-offset-step:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+}
+
+.offset-value {
+  font-size: 0.66rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+  text-align: center;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.strip-offset.is-shifted .offset-value {
+  color: var(--accent);
+}
+
+.mixer-tracks.is-fit-screen .btn-offset-step {
+  min-width: 14px;
+  height: 16px;
+  padding: 0 2px;
+  font-size: 0.65rem;
+}
+
+.mixer-tracks.is-fit-screen .offset-value {
+  font-size: 0.58rem;
+}
+
 /* --- Native Modal Dialog (Modern Web Guidance compliant) --- */
 dialog.modal-dialog {
   margin: auto;
@@ -2934,6 +2997,36 @@ dialog.modal-dialog::backdrop {
   background: rgba(239, 68, 68, 0.2);
   border-color: var(--red);
   color: #fecaca;
+}
+
+.stems-offset-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 5px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  flex-shrink: 0;
+}
+
+.stems-offset-box.is-shifted {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.stems-offset-val {
+  min-width: 44px;
+  text-align: center;
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.stems-offset-box.is-shifted .stems-offset-val {
+  color: var(--accent);
+  font-weight: 700;
 }
 
 .stems-editor-toolbar {

@@ -5,7 +5,7 @@ import {
   isNoChord,
   normalizeAiLyricTimeline,
   transposeChord
-} from './chords.js?v=20261211d';
+} from './chords.js?v=20261211e';
 
 const FIT_MIXER_STORAGE_KEY = 'multitracker:fit-mixer';
 
@@ -427,6 +427,12 @@ export class UIController {
           <span class="readout-pct mono">100 %</span>
           <span class="readout-db mono">0.0 dB</span>
         </div>
+
+        <div class="strip-offset" title="Timing-Versatz (− ms = Spur früher, + ms = später; Shift = 1 ms, Doppelklick = 0 ms)">
+          <button type="button" class="btn-offset-step btn-offset-minus" aria-label="Spur früher">−</button>
+          <span class="offset-value mono">0ms</span>
+          <button type="button" class="btn-offset-step btn-offset-plus" aria-label="Spur später">+</button>
+        </div>
       `;
 
       strip.querySelector('.track-name').textContent = track.name;
@@ -443,12 +449,27 @@ export class UIController {
       const meterHold = strip.querySelector('.meter-hold');
       const readoutPct = strip.querySelector('.readout-pct');
       const readoutDb = strip.querySelector('.readout-db');
+      const offsetWrap = strip.querySelector('.strip-offset');
+      const offsetValue = strip.querySelector('.offset-value');
+      const btnOffsetMinus = strip.querySelector('.btn-offset-minus');
+      const btnOffsetPlus = strip.querySelector('.btn-offset-plus');
 
       btnWf.addEventListener('click', () => this.toggleTrackWaveform(track.id));
       btnClk.addEventListener('click', () => this.engine.toggleClickTrack(track.id));
       btnMute.addEventListener('click', () => this.engine.toggleMute(track.id));
       btnSolo.addEventListener('click', () => this.engine.toggleSolo(track.id));
       clipLed.addEventListener('click', () => this.engine.clearClipIndicators());
+      btnOffsetMinus.addEventListener('click', (e) => {
+        const step = e.shiftKey ? 1 : 5;
+        this.engine.setTrackOffsetMs(track.id, (track.offsetMs || 0) - step);
+      });
+      btnOffsetPlus.addEventListener('click', (e) => {
+        const step = e.shiftKey ? 1 : 5;
+        this.engine.setTrackOffsetMs(track.id, (track.offsetMs || 0) + step);
+      });
+      offsetValue.addEventListener('dblclick', () => {
+        this.engine.setTrackOffsetMs(track.id, 0);
+      });
 
       const onVolInput = () => {
         const pct = Number(faderInput.value);
@@ -496,7 +517,11 @@ export class UIController {
         meterFill,
         meterHold,
         readoutPct,
-        readoutDb
+        readoutDb,
+        offsetWrap,
+        offsetValue,
+        btnOffsetMinus,
+        btnOffsetPlus
       });
     }
   }
@@ -603,6 +628,12 @@ export class UIController {
       refs.readoutPct.textContent = `${volPct} %`;
       refs.readoutPct.classList.remove('is-boosted');
       refs.readoutDb.textContent = dbText;
+
+      const ms = Math.round(Number(track.offsetMs) || 0);
+      if (refs.offsetValue && refs.offsetWrap) {
+        refs.offsetValue.textContent = ms > 0 ? `+${ms}ms` : `${ms}ms`;
+        refs.offsetWrap.classList.toggle('is-shifted', ms !== 0);
+      }
 
       const effectivePan = this.engine.getEffectivePan(track);
       const panPct = Math.round(effectivePan * 100);
