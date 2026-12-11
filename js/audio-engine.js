@@ -7,7 +7,7 @@ import {
   runWithConcurrency
 } from './audio-cache.js?v=20261204c';
 import { detectBpmFromTracks, roundBpm } from './bpm-detector.js?v=20261203c';
-import { normalizeAiLyricTimeline, normalizeChords } from './chords.js?v=20261211b';
+import { normalizeAiLyricTimeline, normalizeChords } from './chords.js?v=20261211c';
 import { auth, extractR2StemLocation, resolveProtectedStemUrl } from './firebase-config.js?v=20261204c';
 import {
   CLICK_BOOST_STEPS,
@@ -18,14 +18,14 @@ import {
   analyzeBackingMixLoudness,
   computeNormalizationGain,
   dbToLinear
-} from './loudness.js?v=20261211b';
+} from './loudness.js?v=20261211c';
 import {
   computeSongId,
   loadMix,
   loadNormalizeSettings,
   saveMix,
   saveNormalizeSettings
-} from './storage.js?v=20261211b';
+} from './storage.js?v=20261211c';
 import {
   DEFAULT_UREI_CONFIG,
   computeUreiEventsInWindow,
@@ -761,7 +761,7 @@ export class AudioEngine extends EventTarget {
       if (reqSeq !== this._playRequestSeq) return;
     }
 
-    this._stopActiveSources();
+    this._stopActiveSources({ reason: 'restart' });
     this._ignoreLoopForCurrentPlay = Boolean(ignoreLoop);
 
     let startOffset = typeof offset === 'number' ? offset : this.pauseOffset;
@@ -835,7 +835,7 @@ export class AudioEngine extends EventTarget {
     this.pauseOffset = this.getCurrentTime();
     this.baseOffset = this.pauseOffset;
     this.isPlaying = false;
-    this._stopActiveSources();
+    this._stopActiveSources({ reason: 'restart' });
     this._syncPausedClickAutoGain();
     this.dispatchEvent(new CustomEvent('statechange'));
   }
@@ -845,7 +845,7 @@ export class AudioEngine extends EventTarget {
     this.isPlaying = false;
     this.pauseOffset = 0;
     this.baseOffset = 0;
-    this._stopActiveSources();
+    this._stopActiveSources({ reason: 'restart' });
     this._syncPausedClickAutoGain();
     this.dispatchEvent(new CustomEvent('statechange'));
   }
@@ -863,7 +863,7 @@ export class AudioEngine extends EventTarget {
     }
   }
 
-  _stopActiveSources() {
+  _stopActiveSources({ reason = 'stop' } = {}) {
     this._playbackToken += 1;
     this._stopUreiScheduler();
     const stopBatch = (batch) => {
@@ -884,7 +884,7 @@ export class AudioEngine extends EventTarget {
 
     stopBatch(this._activeSources);
     this._activeSources = [];
-    this.dispatchEvent(new CustomEvent('playbackstop'));
+    this.dispatchEvent(new CustomEvent('playbackstop', { detail: { reason } }));
 
     if (this._scheduledLoop) {
       stopBatch(this._scheduledLoop.sources);
@@ -2275,7 +2275,7 @@ export class AudioEngine extends EventTarget {
       window.clearTimeout(this._normDebounceTimer);
       this._normDebounceTimer = null;
     }
-    this._stopActiveSources();
+    this._stopActiveSources({ reason: 'restart' });
     for (const track of this.tracks) {
       try {
         track.gainNode.disconnect();

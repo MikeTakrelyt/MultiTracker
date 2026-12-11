@@ -5,7 +5,7 @@ import {
   isSongCached,
   syncDiskCacheIndex
 } from './audio-cache.js?v=20261204c';
-import { AudioEngine } from './audio-engine.js?v=20261211b';
+import { AudioEngine } from './audio-engine.js?v=20261211c';
 import { AuthService } from './auth.js?v=20261204c';
 import {
   attachSheetLyricsToChords,
@@ -14,12 +14,12 @@ import {
   extractLyricLinesFromSheet,
   parseChordSheet,
   transposeChordSheet
-} from './chords.js?v=20261211b';
+} from './chords.js?v=20261211c';
 import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, auth, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261204c';
-import { LibraryService } from './library.js?v=20261211b';
-import { RecorderEngine } from './recorder-engine.js?v=20261211b';
-import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261211b';
-import { UIController, formatTime } from './ui.js?v=20261211b';
+import { LibraryService } from './library.js?v=20261211c';
+import { RecorderEngine } from './recorder-engine.js?v=20261211c';
+import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261211c';
+import { UIController, formatTime } from './ui.js?v=20261211c';
 import { WaveformView } from './waveform.js?v=20261205a';
 
 const engine = new AudioEngine();
@@ -2981,8 +2981,19 @@ function drawRecorderWaveform() {
     }
   }
 
-  // Highlight active recording span
-  if (recorder.state === 'recording') {
+  // Highlight active recording span or upcoming punch-in point
+  if (recorder.state === 'preroll') {
+    const pxIn = Math.max(0, Math.min(w, (recorder.punchInSec / dur) * w));
+    ctx2d.save();
+    ctx2d.strokeStyle = '#f59e0b';
+    ctx2d.lineWidth = 1.5;
+    ctx2d.setLineDash([4, 3]);
+    ctx2d.beginPath();
+    ctx2d.moveTo(pxIn, 0);
+    ctx2d.lineTo(pxIn, h);
+    ctx2d.stroke();
+    ctx2d.restore();
+  } else if (recorder.state === 'recording') {
     const rx0 = Math.max(0, (recorder.punchInSec / dur) * w);
     const rx1 = Math.min(w, Math.max(rx0 + 2, (recorder.liveRecEndSec / dur) * w));
     ctx2d.fillStyle = 'rgba(239, 68, 68, 0.35)';
@@ -3064,11 +3075,8 @@ function renderRecClipsList() {
   });
 }
 
-function syncRecorderUi() {
+function syncRecorderStatusBadge() {
   if (!recorderPanel) return;
-  const cfg = recorder.config;
-  const busy = recorder.state !== 'idle' || recSaving;
-
   recorderPanel.classList.toggle('is-preroll', recorder.state === 'preroll');
   recorderPanel.classList.toggle('is-recording', recorder.state === 'recording');
 
@@ -3076,7 +3084,7 @@ function syncRecorderUi() {
     recStatusBadge.classList.remove('is-preroll', 'is-recording');
     if (recorder.state === 'preroll') {
       recStatusBadge.classList.add('is-preroll');
-      recStatusBadge.textContent = `Vorlauf ${Math.ceil(recorder.prerollRemainingSec)}…`;
+      recStatusBadge.textContent = `Vorlauf ${Math.max(1, Math.ceil(recorder.prerollRemainingSec))}…`;
     } else if (recorder.state === 'recording') {
       recStatusBadge.classList.add('is-recording');
       recStatusBadge.textContent = `● AUFNAHME (${formatTime(recorder.liveRecEndSec, true)})`;
@@ -3086,6 +3094,14 @@ function syncRecorderUi() {
       recStatusBadge.textContent = 'Bereit';
     }
   }
+}
+
+function syncRecorderUi() {
+  if (!recorderPanel) return;
+  const cfg = recorder.config;
+  const busy = recorder.state !== 'idle' || recSaving;
+
+  syncRecorderStatusBadge();
 
   if (recDeviceSelect) {
     const prev = cfg.deviceId || '';
@@ -3202,6 +3218,7 @@ function closeRecorderPanel({ keepClips = true } = {}) {
 }
 
 recorder.addEventListener('change', syncRecorderUi);
+recorder.addEventListener('progress', syncRecorderStatusBadge);
 recorder.addEventListener('meter', (e) => {
   const { peak = 0, clipped = false } = e.detail || {};
   if (recInputMeterFill) {

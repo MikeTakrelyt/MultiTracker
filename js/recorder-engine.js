@@ -1,9 +1,9 @@
-import { loadRecorderSettings, saveRecorderSettings } from './storage.js?v=20261211b';
+import { loadRecorderSettings, saveRecorderSettings } from './storage.js?v=20261211c';
 import { Mp3Encoder } from './vendor/lamejs.js';
 
 export const CROSSFADE_SEC = 0.02;
 const MIN_CLIP_DURATION_SEC = 0.05;
-const WORKLET_URL = './js/recorder-worklet.js?v=20261211b';
+const WORKLET_URL = './js/recorder-worklet.js?v=20261211c';
 
 function sliceChannels(channels, startSample, endSample) {
   return channels.map((ch) => ch.slice(startSample, endSample));
@@ -351,6 +351,8 @@ export class RecorderEngine extends EventTarget {
     this._capturedChunks = [];
     this._recMeta = null;
     this._recRaf = null;
+    this._leadTimer = null;
+    this._startingRecording = false;
     this._stoppingPromise = null;
 
     this._bindEngineSync();
@@ -365,10 +367,17 @@ export class RecorderEngine extends EventTarget {
       const { when, loopA } = e.detail || {};
       this._scheduleDraftClipsFrom(when, loopA, { keepActiveBefore: when });
     });
-    this.engine.addEventListener('playbackstop', () => {
+    this.engine.addEventListener('playbackstop', (e) => {
       this._stopDraftClipSources();
+      if (e?.detail?.reason === 'restart' || this._startingRecording) return;
       if (this.state === 'preroll' || this.state === 'recording') {
         void this.stopRecording({ fromEngineStop: true });
+      }
+    });
+    this.engine.addEventListener('ended', () => {
+      this._stopDraftClipSources();
+      if (this.state === 'preroll' || this.state === 'recording') {
+        void this.stopRecording({ fromEngineStop: true, exactEndSec: this.engine.duration });
       }
     });
     this.engine.addEventListener('tracksloaded', () => {
@@ -382,6 +391,10 @@ export class RecorderEngine extends EventTarget {
 
   _emitChange() {
     this.dispatchEvent(new CustomEvent('change'));
+  }
+
+  _emitProgress() {
+    this.dispatchEvent(new CustomEvent('progress'));
   }
 
   _ensurePlaybackGain() {
@@ -672,6 +685,93 @@ export class RecorderEngine extends EventTarget {
     return { punchIn: this.engine.getCurrentTime(), punchOut: null, source: 'playhead' };
   }
 
+  _clearLeadCountdown() {
+    if (!this._leadTimer) return;
+    if (this._leadTimer.kind === 'raf' && typeof globalThis.cancelAnimationFrame === 'function') {
+      globalThis.cancelAnimationFrame(this._leadTimer.id);
+    } else if (this._leadTimer.kind === 'timeout') {
+      globalThis.clearTimeout(this._leadTimer.id);
+    }
+    this._leadTimer = null;
+  }
+
+  _clearRecMonitorLoop() {
+    if (!this._recRaf) return;
+    if (this._recRaf.kind === 'raf' && typeof globalThis.cancelAnimationFrame === 'function') {
+      globalThis.cancelAnimationFrame(this._recRaf.id);
+    } else if (this._recRaf.kind === 'timeout') {
+      globalThis.clearTimeout(this._recRaf.id);
+    }
+    this._recRaf = null;
+  }
+
+  _startLeadCountdown(leadWaitSec, playStart) {
+    this._clearLeadCountdown();
+    const nowFn = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+    const endMs = nowFn() + leadWaitSec * 1000;
+    const playPreRollSec = Math.max(0, this.punchInSec - playStart);
+
+    const step = () => {
+      if (this.state === 'idle' || !this._recMeta?.active || !this._recMeta.inLeadCountdown) {
+        this._leadTimer = null;
+        return;
+      }
+      const remLeadSec = Math.max(0, (endMs - nowFn()) / 1000);
+      this.prerollRemainingSec = remLeadSec + playPreRollSec;
+      this._emitProgress();
+
+      if (remLeadSec <= 0.005) {
+        this._leadTimer = null;
+        this._recMeta.inLeadCountdown = false;
+        void this._beginPlaybackCapture(playStart);
+        return;
+      }
+
+      if (typeof globalThis.requestAnimationFrame === 'function') {
+        this._leadTimer = { kind: 'raf', id: globalThis.requestAnimationFrame(step) };
+      } else {
+        this._leadTimer = { kind: 'timeout', id: globalThis.setTimeout(step, 16) };
+      }
+    };
+
+    if (typeof globalThis.requestAnimationFrame === 'function') {
+      this._leadTimer = { kind: 'raf', id: globalThis.requestAnimationFrame(step) };
+    } else {
+      this._leadTimer = { kind: 'timeout', id: globalThis.setTimeout(step, 16) };
+    }
+  }
+
+  async _beginPlaybackCapture(playStart) {
+    if (!this._recMeta || !this._recMeta.active) return;
+    const ctx = this.engine.ctx;
+    const onStartOnce = (evt) => {
+      if (this._recMeta) {
+        this._recMeta.startWhen = evt.detail?.startWhen ?? ctx.currentTime + 0.03;
+      }
+    };
+
+    this._startingRecording = true;
+    try {
+      this.engine.addEventListener('playbackstart', onStartOnce, { once: true });
+      if (this._captureNode?.port) {
+        this._captureNode.port.postMessage({ type: 'start', channels: this._recMeta.channels });
+      }
+      await this.engine.play(playStart, { ignoreLoop: true });
+      if (!this._recMeta || !this._recMeta.active) {
+        this.engine.removeEventListener('playbackstart', onStartOnce);
+        return;
+      }
+      if (this._recMeta.startWhen === null) {
+        this._recMeta.startWhen = this.engine.startContextTime || ctx.currentTime;
+      }
+    } finally {
+      this._startingRecording = false;
+    }
+
+    this._startRecMonitorLoop();
+    this._emitChange();
+  }
+
   async startRecording() {
     if (this.state !== 'idle' || !this.engine.tracks.length) return false;
     if (!this.inputReady) {
@@ -688,17 +788,19 @@ export class RecorderEngine extends EventTarget {
 
     const preRoll = Math.max(0, Number(this.config.preRollSec) || 0);
     const playStart = Math.max(0, punchIn - preRoll);
+    const leadWaitSec = Math.max(0, preRoll - punchIn);
     const ctx = this.engine.ctx;
 
     this._capturedChunks = [];
     this.punchInSec = punchIn;
     this.punchOutSec = punchOut;
     this.liveRecEndSec = punchIn;
-    this.prerollRemainingSec = Math.max(0, punchIn - playStart);
-    this.state = this.prerollRemainingSec > 0.05 ? 'preroll' : 'recording';
+    this.prerollRemainingSec = preRoll;
+    this.state = preRoll > 0.05 ? 'preroll' : 'recording';
 
     this._recMeta = {
       active: true,
+      inLeadCountdown: leadWaitSec > 0.05,
       channels: this.config.channels === 2 ? 2 : 1,
       sampleRate: ctx.sampleRate,
       punchInSec: punchIn,
@@ -708,31 +810,29 @@ export class RecorderEngine extends EventTarget {
       stopResolve: null
     };
 
-    const onStartOnce = (evt) => {
-      if (this._recMeta) {
-        this._recMeta.startWhen = evt.detail?.startWhen ?? ctx.currentTime + 0.03;
+    if (leadWaitSec > 0.05) {
+      if (this.engine.isPlaying) {
+        this._startingRecording = true;
+        try {
+          this.engine.pause();
+        } finally {
+          this._startingRecording = false;
+        }
       }
-    };
-    this.engine.addEventListener('playbackstart', onStartOnce, { once: true });
-
-    if (this._captureNode?.port) {
-      this._captureNode.port.postMessage({ type: 'start', channels: this._recMeta.channels });
+      this._emitChange();
+      this._startLeadCountdown(leadWaitSec, playStart);
+      return true;
     }
 
-    await this.engine.play(playStart, { ignoreLoop: true });
-    if (this._recMeta && this._recMeta.startWhen === null) {
-      this._recMeta.startWhen = this.engine.startContextTime || ctx.currentTime;
-    }
-
-    this._startRecMonitorLoop();
-    this._emitChange();
+    await this._beginPlaybackCapture(playStart);
     return true;
   }
 
   _startRecMonitorLoop() {
-    if (this._recRaf) window.cancelAnimationFrame(this._recRaf);
+    this._clearRecMonitorLoop();
     const tick = () => {
       if (this.state === 'idle' || !this._recMeta) return;
+      const prevState = this.state;
       const pos = this.engine.getCurrentTime();
 
       if (pos < this.punchInSec - 0.01) {
@@ -753,10 +853,24 @@ export class RecorderEngine extends EventTarget {
         return;
       }
 
-      this._emitChange();
-      this._recRaf = window.requestAnimationFrame(tick);
+      if (this.state !== prevState) {
+        this._emitChange();
+      } else {
+        this._emitProgress();
+      }
+
+      if (typeof globalThis.requestAnimationFrame === 'function') {
+        this._recRaf = { kind: 'raf', id: globalThis.requestAnimationFrame(tick) };
+      } else {
+        this._recRaf = { kind: 'timeout', id: globalThis.setTimeout(tick, 16) };
+      }
     };
-    this._recRaf = window.requestAnimationFrame(tick);
+
+    if (typeof globalThis.requestAnimationFrame === 'function') {
+      this._recRaf = { kind: 'raf', id: globalThis.requestAnimationFrame(tick) };
+    } else {
+      this._recRaf = { kind: 'timeout', id: globalThis.setTimeout(tick, 16) };
+    }
   }
 
   async stopRecording({ fromEngineStop = false, exactEndSec = null } = {}) {
@@ -764,23 +878,34 @@ export class RecorderEngine extends EventTarget {
     if (this.state === 'idle' || !this._recMeta) return null;
 
     this._stoppingPromise = (async () => {
-      if (this._recRaf) {
-        window.cancelAnimationFrame(this._recRaf);
-        this._recRaf = null;
-      }
+      this._clearLeadCountdown();
+      this._clearRecMonitorLoop();
 
       const meta = this._recMeta;
       meta.active = false;
-      const endPos =
+
+      if (meta.inLeadCountdown) {
+        this._capturedChunks = [];
+        this._recMeta = null;
+        this.state = 'idle';
+        this.prerollRemainingSec = 0;
+        this._emitChange();
+        return null;
+      }
+
+      const rawEndPos =
         exactEndSec !== null
-          ? Math.min(this.engine.duration, exactEndSec)
-          : Math.min(this.engine.duration, this.engine.getCurrentTime());
+          ? exactEndSec
+          : this.engine.isPlaying
+            ? this.engine.getCurrentTime()
+            : Math.max(this.engine.getCurrentTime(), this.liveRecEndSec);
+      const endPos = Math.min(this.engine.duration, rawEndPos);
 
       if (this._captureNode?.port) {
         await new Promise((resolve) => {
-          const timer = window.setTimeout(resolve, 120);
+          const timer = globalThis.setTimeout(resolve, 120);
           meta.stopResolve = () => {
-            window.clearTimeout(timer);
+            globalThis.clearTimeout(timer);
             resolve();
           };
           this._captureNode.port.postMessage({ type: 'stop' });
