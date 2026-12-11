@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#0b0e14">
   <title>MultiTracker – Web Audio Stem Player</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e14'/%3E%3Crect x='12' y='18' width='8' height='28' rx='3' fill='%2338bdf8'/%3E%3Crect x='28' y='10' width='8' height='44' rx='3' fill='%2322c55e'/%3E%3Crect x='44' y='24' width='8' height='22' rx='3' fill='%23f59e0b'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./css/styles.css?v=20261211c">
-  <script type="module" src="./js/app.js?v=20261211c"></script>
+  <link rel="stylesheet" href="./css/styles.css?v=20261211d">
+  <script type="module" src="./js/app.js?v=20261211d"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -522,10 +522,11 @@
               <button type="button" id="btn-rec-start" class="btn btn-danger btn-sm">● Aufnahme starten</button>
               <button type="button" id="btn-rec-stop" class="btn btn-secondary btn-sm" hidden>■ Stopp</button>
               <button type="button" id="btn-rec-undo" class="btn btn-ghost btn-sm" disabled>↶ Rückgängig</button>
+              <button type="button" id="btn-rec-normalize" class="btn btn-secondary btn-sm" disabled title="Aktive Aufnahme-Parts auf −14 dBFS (mit sanftem −1 dBFS Limiter) anheben – über Rückgängig umkehrbar">Normalisieren</button>
               <button type="button" id="btn-rec-clear" class="btn btn-ghost btn-sm" disabled>Alles verwerfen</button>
               <div class="rec-monitor-wrap">
                 <label for="rec-monitor-vol" class="rec-field-label">Abhör-Pegel:</label>
-                <input type="range" id="rec-monitor-vol" class="rec-vol-slider" min="0" max="150" step="5" value="100">
+                <input type="range" id="rec-monitor-vol" class="rec-vol-slider" min="0" max="300" step="5" value="100">
                 <span id="rec-monitor-pct" class="mono rec-latency-val">100 %</span>
               </div>
             </div>
@@ -553,9 +554,9 @@
                 <input type="checkbox" id="chk-rec-default-mute" checked>
                 <span>Standardmäßig stumm</span>
               </label>
-              <label class="checkbox-label rec-check-label" title="Spitzenpegel auf -1,0 dBFS angleichen">
+              <label class="checkbox-label rec-check-label" title="Export automatisch auf −14 dBFS (mit −1,0 dBFS Limiter) normalisieren">
                 <input type="checkbox" id="chk-rec-normalize" checked>
-                <span>Peak normalisieren</span>
+                <span>Beim Export normalisieren</span>
               </label>
               <button type="button" id="btn-rec-save-stem" class="btn btn-accent btn-sm" disabled>
                 💾 Als neue Spur speichern

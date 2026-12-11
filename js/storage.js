@@ -168,7 +168,7 @@ function normalizeRecorderSettings(raw) {
     preRollSec: validPreRolls.includes(preRollNum) ? preRollNum : DEFAULT_RECORDER_SETTINGS.preRollSec,
     autoPunchOut: typeof src.autoPunchOut === 'boolean' ? src.autoPunchOut : true,
     latencyOffsetMs: Number.isFinite(latNum) ? Math.max(-100, Math.min(100, Math.round(latNum))) : 0,
-    monitorVolume: Number.isFinite(monNum) ? Math.max(0, Math.min(1.5, Math.round(monNum * 100) / 100)) : 1.0,
+    monitorVolume: Number.isFinite(monNum) ? Math.max(0, Math.min(3.0, Math.round(monNum * 100) / 100)) : 1.0,
     exportFormat: src.exportFormat === 'wav' ? 'wav' : 'mp3',
     normalizeExport: typeof src.normalizeExport === 'boolean' ? src.normalizeExport : true,
     defaultMute: typeof src.defaultMute === 'boolean' ? src.defaultMute : true

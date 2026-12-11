@@ -5,7 +5,7 @@ import {
   isSongCached,
   syncDiskCacheIndex
 } from './audio-cache.js?v=20261204c';
-import { AudioEngine } from './audio-engine.js?v=20261211c';
+import { AudioEngine } from './audio-engine.js?v=20261211d';
 import { AuthService } from './auth.js?v=20261204c';
 import {
   attachSheetLyricsToChords,
@@ -14,12 +14,12 @@ import {
   extractLyricLinesFromSheet,
   parseChordSheet,
   transposeChordSheet
-} from './chords.js?v=20261211c';
+} from './chords.js?v=20261211d';
 import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, auth, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261204c';
-import { LibraryService } from './library.js?v=20261211c';
-import { RecorderEngine } from './recorder-engine.js?v=20261211c';
-import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261211c';
-import { UIController, formatTime } from './ui.js?v=20261211c';
+import { LibraryService } from './library.js?v=20261211d';
+import { RecorderEngine } from './recorder-engine.js?v=20261211d';
+import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261211d';
+import { UIController, formatTime } from './ui.js?v=20261211d';
 import { WaveformView } from './waveform.js?v=20261205a';
 
 const engine = new AudioEngine();
@@ -2913,6 +2913,7 @@ const btnRecLatPlus = document.getElementById('btn-rec-lat-plus');
 const btnRecStart = document.getElementById('btn-rec-start');
 const btnRecStop = document.getElementById('btn-rec-stop');
 const btnRecUndo = document.getElementById('btn-rec-undo');
+const btnRecNormalize = document.getElementById('btn-rec-normalize');
 const btnRecClear = document.getElementById('btn-rec-clear');
 const recMonitorVol = document.getElementById('rec-monitor-vol');
 const recMonitorPct = document.getElementById('rec-monitor-pct');
@@ -3152,7 +3153,9 @@ function syncRecorderUi() {
     btnRecStop.hidden = !isActive;
     btnRecStop.disabled = recSaving;
   }
+  const hasActiveClips = recorder.clips.some((c) => !c.muted);
   if (btnRecUndo) btnRecUndo.disabled = busy || !recorder.undoStack.length;
+  if (btnRecNormalize) btnRecNormalize.disabled = busy || !hasActiveClips;
   if (btnRecClear) btnRecClear.disabled = busy || !recorder.clips.length;
 
   const monPct = Math.round((Number(cfg.monitorVolume) ?? 1) * 100);
@@ -3172,7 +3175,6 @@ function syncRecorderUi() {
     chkRecNormalize.disabled = recSaving;
   }
 
-  const hasActiveClips = recorder.clips.some((c) => !c.muted);
   if (btnRecSaveStem) {
     btnRecSaveStem.disabled = busy || !hasActiveClips || !engine.bandSongId;
   }
@@ -3270,6 +3272,18 @@ btnRecStop?.addEventListener('click', () => {
   void recorder.stopRecording();
 });
 btnRecUndo?.addEventListener('click', () => recorder.undo());
+btnRecNormalize?.addEventListener('click', () => {
+  const res = recorder.normalizeClips();
+  if (!res) return;
+  if (res.applied) {
+    const sign = res.gainDb >= 0 ? '+' : '';
+    ui.showToast(`Aufnahme normalisiert (${sign}${res.gainDb.toFixed(1)} dB)`);
+  } else if (res.reason === 'already-normalized') {
+    ui.showToast('Aufnahme ist bereits optimal normalisiert');
+  } else if (res.reason === 'too-quiet') {
+    ui.showToast('Kein ausreichendes Audiosignal zum Normalisieren gefunden');
+  }
+});
 btnRecClear?.addEventListener('click', () => {
   if (!recorder.clips.length) return;
   if (window.confirm('Alle aufgenommenen Parts verwerfen?')) {

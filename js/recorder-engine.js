@@ -1,9 +1,87 @@
-import { loadRecorderSettings, saveRecorderSettings } from './storage.js?v=20261211c';
+import { loadRecorderSettings, saveRecorderSettings } from './storage.js?v=20261211d';
 import { Mp3Encoder } from './vendor/lamejs.js';
 
 export const CROSSFADE_SEC = 0.02;
 const MIN_CLIP_DURATION_SEC = 0.05;
-const WORKLET_URL = './js/recorder-worklet.js?v=20261211c';
+const WORKLET_URL = './js/recorder-worklet.js?v=20261211d';
+
+const NORM_TARGET_RMS = Math.pow(10, -14 / 20);
+const NORM_CEILING = Math.pow(10, -1.0 / 20);
+const NORM_SOFT_KNEE = 0.75;
+const NORM_MAX_GAIN = Math.pow(10, 30 / 20);
+const NORM_MIN_SIGNAL_PEAK = 0.0005;
+const NORM_GATE_ABS = Math.pow(10, -50 / 20);
+
+function softLimitSample(x, threshold = NORM_SOFT_KNEE, ceiling = NORM_CEILING) {
+  const ax = Math.abs(x);
+  if (ax <= threshold) return x;
+  const headroom = ceiling - threshold;
+  const limited = threshold + headroom * Math.tanh((ax - threshold) / headroom);
+  return x < 0 ? -limited : limited;
+}
+
+export function analyzePcmLoudness(channelGroups) {
+  let peak = 0;
+  let activeSqSum = 0;
+  let activeCount = 0;
+  let allSqSum = 0;
+  let allCount = 0;
+
+  for (const channels of Array.isArray(channelGroups) ? channelGroups : []) {
+    if (!Array.isArray(channels) || !channels[0]?.length) continue;
+    const chCount = channels.length;
+    const frames = channels[0].length;
+    for (let i = 0; i < frames; i += 1) {
+      let framePeak = 0;
+      let frameSq = 0;
+      for (let c = 0; c < chCount; c += 1) {
+        const v = channels[c]?.[i] || 0;
+        const av = Math.abs(v);
+        if (av > framePeak) framePeak = av;
+        frameSq += v * v;
+      }
+      const meanSq = frameSq / chCount;
+      if (framePeak > peak) peak = framePeak;
+      allSqSum += meanSq;
+      allCount += 1;
+      if (framePeak >= NORM_GATE_ABS) {
+        activeSqSum += meanSq;
+        activeCount += 1;
+      }
+    }
+  }
+
+  const fallbackRms = allCount > 0 ? Math.sqrt(allSqSum / allCount) : 0;
+  const activeRms = activeCount > 0 ? Math.sqrt(activeSqSum / activeCount) : fallbackRms;
+  return { peak, activeRms };
+}
+
+export function computeRecorderNormGain(
+  channelGroups,
+  { targetRms = NORM_TARGET_RMS, ceiling = NORM_CEILING, maxGain = NORM_MAX_GAIN } = {}
+) {
+  const { peak, activeRms } = analyzePcmLoudness(channelGroups);
+  if (peak < NORM_MIN_SIGNAL_PEAK) {
+    return { gain: 1, gainDb: 0, peak, activeRms, tooQuiet: true, alreadyNormalized: false };
+  }
+  const rmsGain = activeRms > 1e-6 ? targetRms / activeRms : ceiling / peak;
+  const gain = Math.max(0.25, Math.min(maxGain, rmsGain));
+  const gainDb = 20 * Math.log10(gain);
+  if (Math.abs(gainDb) < 0.35 && peak <= ceiling + 0.005) {
+    return { gain: 1, gainDb: 0, peak, activeRms, tooQuiet: false, alreadyNormalized: true };
+  }
+  return { gain, gainDb, peak, activeRms, tooQuiet: false, alreadyNormalized: false };
+}
+
+export function applyGainAndSoftLimit(channels, gain) {
+  return channels.map((ch) => {
+    const out = new Float32Array(ch.length);
+    for (let i = 0; i < ch.length; i += 1) {
+      out[i] = softLimitSample(ch[i] * gain);
+    }
+    return out;
+  });
+}
 
 function sliceChannels(channels, startSample, endSample) {
   return channels.map((ch) => ch.slice(startSample, endSample));
@@ -173,14 +251,22 @@ export function renderClipsToPcm(
     }
   }
 
-  let scale = 1.0;
-  if (normalizePeak && peak > 0.0001) {
-    scale = Math.pow(10, -1.0 / 20) / peak; // -1.0 dBFS target ceiling (~0.89125)
+  if (normalizePeak) {
+    const { gain, tooQuiet, alreadyNormalized } = computeRecorderNormGain([out]);
+    if (!tooQuiet && (!alreadyNormalized || peak > NORM_CEILING)) {
+      let limitedPeak = 0;
+      for (const ch of out) {
+        for (let i = 0; i < ch.length; i += 1) {
+          const v = softLimitSample(ch[i] * gain);
+          ch[i] = v;
+          const a = Math.abs(v);
+          if (a > limitedPeak) limitedPeak = a;
+        }
+      }
+      peak = limitedPeak;
+    }
   } else if (peak > 0.995) {
-    scale = 0.99 / peak;
-  }
-
-  if (scale !== 1.0) {
+    const scale = 0.99 / peak;
     for (const ch of out) {
       for (let i = 0; i < ch.length; i += 1) {
         ch[i] *= scale;
@@ -1024,6 +1110,40 @@ export class RecorderEngine extends EventTarget {
     return true;
   }
 
+  normalizeClips() {
+    if (this.state !== 'idle') return { applied: false, reason: 'busy' };
+    const activeClips = this.clips.filter((c) => !c.muted && c.channels?.[0]?.length);
+    if (!activeClips.length) return { applied: false, reason: 'empty' };
+
+    const analysis = computeRecorderNormGain(activeClips.map((c) => c.channels));
+    if (analysis.tooQuiet) return { applied: false, reason: 'too-quiet' };
+    if (analysis.alreadyNormalized) {
+      return { applied: false, reason: 'already-normalized', gainDb: 0 };
+    }
+
+    this.undoStack.push(this.clips);
+    if (this.undoStack.length > 25) this.undoStack.shift();
+
+    this.clips = this.clips.map((clip) => {
+      if (clip.muted || !clip.channels?.[0]?.length) return clip;
+      const newChannels = applyGainAndSoftLimit(clip.channels, analysis.gain);
+      const updated = {
+        ...clip,
+        channels: newChannels,
+        peaks: buildPeakEnvelope(newChannels),
+        buffer: null
+      };
+      this._ensureClipBuffer(updated);
+      return updated;
+    });
+
+    if (this.engine.isPlaying) {
+      this._scheduleDraftClipsFrom(this.engine.ctx.currentTime, this.engine.getCurrentTime());
+    }
+    this._emitChange();
+    return { applied: true, gainDb: analysis.gainDb, clipCount: activeClips.length };
+  }
+
   clearAllClips({ recordUndo = true } = {}) {
     this._stopDraftClipSources();
     if (recordUndo && this.clips.length) {
@@ -1044,8 +1164,8 @@ export class RecorderEngine extends EventTarget {
     this._emitChange();
   }
 
-  setMonitorVolume(val0to1_5) {
-    const clamped = Math.max(0, Math.min(1.5, Math.round((Number(val0to1_5) || 0) * 100) / 100));
+  setMonitorVolume(val0to3) {
+    const clamped = Math.max(0, Math.min(3.0, Math.round((Number(val0to3) || 0) * 100) / 100));
     this.setConfig({ monitorVolume: clamped });
     if (this.playbackGain && this.engine.ctx) {
       this.playbackGain.gain.setTargetAtTime(clamped, this.engine.ctx.currentTime, 0.015);
