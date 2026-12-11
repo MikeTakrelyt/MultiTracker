@@ -3029,6 +3029,251 @@ dialog.modal-dialog::backdrop {
   font-weight: 700;
 }
 
+/* --- Band Playlists / Setlists --- */
+.library-card-playlists {
+  border-color: rgba(56, 189, 248, 0.28);
+}
+
+.playlists-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.playlist-select-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.playlist-select-chip:hover {
+  border-color: rgba(56, 189, 248, 0.55);
+}
+
+.playlist-select-chip.is-selected {
+  border-color: var(--accent);
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.playlist-chip-name {
+  font-weight: 700;
+  font-size: 0.9rem;
+}
+
+.playlist-chip-meta {
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+}
+
+.playlist-detail {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: #0d121a;
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.playlist-detail[hidden] {
+  display: none;
+}
+
+.playlist-detail-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.playlist-detail-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.playlist-detail-title-wrap h3 {
+  margin: 0;
+  font-size: 1rem;
+  color: var(--text-primary);
+}
+
+.playlist-count-pill {
+  font-size: 0.72rem;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.14);
+  color: #bae6fd;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.playlist-detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.playlist-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.playlist-items-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.playlist-item-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.playlist-item-row.is-missing {
+  opacity: 0.6;
+  border-style: dashed;
+}
+
+.playlist-item-pos {
+  min-width: 24px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.playlist-item-move {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.playlist-item-move .btn {
+  padding: 2px 6px;
+  min-width: 24px;
+}
+
+.playlist-item-main {
+  flex: 1 1 180px;
+  min-width: 140px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.playlist-item-title {
+  font-weight: 600;
+  font-size: 0.9rem;
+  color: var(--text-primary);
+}
+
+.playlist-version-select {
+  flex: 0 1 230px;
+  min-width: 170px;
+  padding: 5px 8px;
+  font-size: 0.82rem;
+}
+
+.playlist-add-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+
+.playlist-add-select {
+  flex: 1 1 240px;
+  min-width: 180px;
+}
+
+.playlist-player-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.14), rgba(17, 24, 39, 0.92));
+  border: 1px solid rgba(56, 189, 248, 0.45);
+}
+
+.playlist-player-bar[hidden] {
+  display: none;
+}
+
+.playlist-bar-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.playlist-bar-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  background: rgba(56, 189, 248, 0.22);
+  color: #e0f2fe;
+  border: 1px solid rgba(56, 189, 248, 0.5);
+}
+
+.playlist-bar-name {
+  font-size: 0.92rem;
+  color: var(--text-primary);
+}
+
+.playlist-bar-pos {
+  font-size: 0.8rem;
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.playlist-bar-next {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.playlist-bar-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.playlist-bar-autoplay {
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid var(--border-subtle);
+}
+
 .stems-editor-toolbar {
   display: flex;
   align-items: center;

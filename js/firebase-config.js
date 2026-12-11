@@ -9,6 +9,7 @@ export const COLLECTIONS = {
   USERS: 'mt_users',
   SONGS: 'mt_songs',
   PRIVATE_SONGS: 'mt_private_songs',
+  PLAYLISTS: 'mt_playlists',
   ACTIVITY: 'mt_activity'
 };
 

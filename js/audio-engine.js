@@ -7,8 +7,8 @@ import {
   runWithConcurrency
 } from './audio-cache.js?v=20261204c';
 import { detectBpmFromTracks, roundBpm } from './bpm-detector.js?v=20261203c';
-import { normalizeAiLyricTimeline, normalizeChords } from './chords.js?v=20261211e';
-import { auth, extractR2StemLocation, resolveProtectedStemUrl } from './firebase-config.js?v=20261204c';
+import { normalizeAiLyricTimeline, normalizeChords } from './chords.js?v=20261211f';
+import { auth, extractR2StemLocation, resolveProtectedStemUrl } from './firebase-config.js?v=20261211f';
 import {
   CLICK_BOOST_STEPS,
   MAX_TARGET_LUFS,
@@ -18,14 +18,14 @@ import {
   analyzeBackingMixLoudness,
   computeNormalizationGain,
   dbToLinear
-} from './loudness.js?v=20261211e';
+} from './loudness.js?v=20261211f';
 import {
   computeSongId,
   loadMix,
   loadNormalizeSettings,
   saveMix,
   saveNormalizeSettings
-} from './storage.js?v=20261211e';
+} from './storage.js?v=20261211f';
 import {
   DEFAULT_UREI_CONFIG,
   computeUreiEventsInWindow,

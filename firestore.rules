@@ -4,7 +4,7 @@ rules_version = '2';
 // Merge-Ready Cloud Firestore Security Rules — MultiTracker
 // =============================================================================
 // Target Firebase Project : unserrezeptbuch-ce759 (Standard `(default)` database)
-// Collections Managed     : mt_users, mt_users/{uid}/mt_presets, mt_songs, mt_private_songs, mt_activity
+// Collections Managed     : mt_users, mt_users/{uid}/mt_presets, mt_songs, mt_private_songs, mt_playlists, mt_activity
 //
 // IMPORTANT MERGE INSTRUCTIONS:
 // MultiTracker shares the Firebase project `unserrezeptbuch-ce759` with an
@@ -57,6 +57,16 @@ rules_version = '2';
 //   - songTitle   : string (required, 0..120 chars)
 //   - name        : string (required, 1..60 chars)
 //   - snapshot    : map (required)
+//   - createdAt   : timestamp (required, immutable)
+//   - updatedAt   : timestamp (required)
+//
+// Collection: mt_playlists
+// Document ID: {playlistId}
+// Fields:
+//   - name        : string (required, 1..100 chars)
+//   - autoPlay    : bool (required)
+//   - items       : list (required, 0..100 playlist item objects)
+//   - createdBy   : string (required, immutable, creator UID, 1..128 chars)
 //   - createdAt   : timestamp (required, immutable)
 //   - updatedAt   : timestamp (required)
 //
@@ -177,6 +187,22 @@ service cloud.firestore {
         && data.name.size() >= 1
         && data.name.size() <= 60
         && data.snapshot is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function mtIsValidPlaylist(data) {
+      return mtHasOnlyAllowedFields(['name', 'autoPlay', 'items', 'createdBy', 'createdAt', 'updatedAt'])
+        && mtHasRequiredFields(['name', 'autoPlay', 'items', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 100
+        && data.autoPlay is bool
+        && data.items is list
+        && data.items.size() <= 100
+        && data.createdBy is string
+        && data.createdBy.size() >= 1
+        && data.createdBy.size() <= 128
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -329,6 +355,29 @@ service cloud.firestore {
       allow update: if false;
 
       // Only admins may delete activity entries.
+      allow delete: if mtIsAdmin();
+    }
+
+    // =========================================================================
+    // Collection: mt_playlists
+    // =========================================================================
+
+    match /mt_playlists/{playlistId} {
+      // Approved members (and admins) may read and query band playlists.
+      allow read: if mtIsApprovedMember();
+
+      // Only admins may create playlists; createdBy must match the authenticated admin UID.
+      allow create: if mtIsAdmin()
+        && mtIsValidPlaylist(request.resource.data)
+        && request.resource.data.createdBy == request.auth.uid;
+
+      // Only admins may update playlists; createdBy and createdAt are immutable.
+      allow update: if mtIsAdmin()
+        && mtIsValidPlaylist(request.resource.data)
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt;
+
+      // Only admins may delete playlists.
       allow delete: if mtIsAdmin();
     }
 

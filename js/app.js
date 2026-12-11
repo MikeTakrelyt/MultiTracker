@@ -5,8 +5,8 @@ import {
   isSongCached,
   syncDiskCacheIndex
 } from './audio-cache.js?v=20261204c';
-import { AudioEngine } from './audio-engine.js?v=20261211e';
-import { AuthService } from './auth.js?v=20261204c';
+import { AudioEngine } from './audio-engine.js?v=20261211f';
+import { AuthService } from './auth.js?v=20261211f';
 import {
   attachSheetLyricsToChords,
   buildUgSearchUrl,
@@ -14,12 +14,17 @@ import {
   extractLyricLinesFromSheet,
   parseChordSheet,
   transposeChordSheet
-} from './chords.js?v=20261211e';
-import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, auth, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261204c';
-import { LibraryService } from './library.js?v=20261211e';
-import { RecorderEngine, measureMp3RoundtripDelayMs } from './recorder-engine.js?v=20261211e';
-import { loadLocalPrivatePresets, loadMix, saveLocalPrivatePresets, saveMix } from './storage.js?v=20261211e';
-import { UIController, formatTime } from './ui.js?v=20261211e';
+} from './chords.js?v=20261211f';
+import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, auth, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261211f';
+import { LibraryService } from './library.js?v=20261211f';
+import {
+  PlaylistSessionController,
+  getVersionOptionsForSong,
+  resolvePresetSnapshotForLoadedSong
+} from './playlist.js?v=20261211f';
+import { RecorderEngine, measureMp3RoundtripDelayMs } from './recorder-engine.js?v=20261211f';
+import { loadLocalPrivatePresets, loadMix, saveLocalPrivatePresets, saveMix } from './storage.js?v=20261211f';
+import { UIController, formatTime } from './ui.js?v=20261211f';
 import { WaveformView } from './waveform.js?v=20261205a';
 
 const engine = new AudioEngine();
@@ -40,6 +45,8 @@ ui = new UIController(engine, waveform);
 let currentAuth = authService.state;
 let unsubSongs = null;
 let unsubPrivateSongs = null;
+let unsubPlaylists = null;
+let unsubAllPrivatePresets = null;
 let unsubUsers = null;
 let unsubActivity = null;
 let unsubPrivatePresets = null;
@@ -82,8 +89,57 @@ const btnResendVerify = document.getElementById('btn-resend-verify');
 const adminDialog = document.getElementById('admin-dialog');
 const presetDialog = document.getElementById('preset-dialog');
 const songStemsDialog = document.getElementById('song-stems-dialog');
+const playlistNameDialog = document.getElementById('playlist-name-dialog');
 const chordStageDialog = document.getElementById('chord-stage-dialog');
 const chordEditorPanel = document.getElementById('chord-editor-panel');
+
+// Playlist DOM & State (declared early to avoid TDZ when auth/library listeners fire)
+const btnPlaylistNew = document.getElementById('btn-playlist-new');
+const playlistsNotice = document.getElementById('playlists-notice');
+const playlistsListEl = document.getElementById('playlists-list');
+const playlistDetailEl = document.getElementById('playlist-detail');
+const playlistDetailTitleEl = document.getElementById('playlist-detail-title');
+const playlistDetailCountEl = document.getElementById('playlist-detail-count');
+const btnPlaylistRename = document.getElementById('btn-playlist-rename');
+const btnPlaylistDelete = document.getElementById('btn-playlist-delete');
+const btnPlaylistClose = document.getElementById('btn-playlist-close');
+const chkPlaylistAutoplay = document.getElementById('chk-playlist-autoplay');
+const btnPlaylistPreload = document.getElementById('btn-playlist-preload');
+const playlistPreloadProgress = document.getElementById('playlist-preload-progress');
+const playlistPreloadLabel = document.getElementById('playlist-preload-label');
+const playlistPreloadPercent = document.getElementById('playlist-preload-percent');
+const playlistPreloadBar = document.getElementById('playlist-preload-bar');
+const playlistItemsListEl = document.getElementById('playlist-items-list');
+const playlistAddRowEl = document.getElementById('playlist-add-row');
+const playlistAddSongSelect = document.getElementById('playlist-add-song-select');
+const btnPlaylistAddSong = document.getElementById('btn-playlist-add-song');
+
+const playlistPlayerBar = document.getElementById('playlist-player-bar');
+const playlistBarName = document.getElementById('playlist-bar-name');
+const playlistBarPos = document.getElementById('playlist-bar-pos');
+const playlistBarNext = document.getElementById('playlist-bar-next');
+const btnPlaylistPrev = document.getElementById('btn-playlist-prev');
+const btnPlaylistNext = document.getElementById('btn-playlist-next');
+const chkPlaylistBarAutoplay = document.getElementById('chk-playlist-bar-autoplay');
+const btnPlaylistExit = document.getElementById('btn-playlist-exit');
+
+const playlistNameForm = document.getElementById('playlist-name-form');
+const playlistNameDialogTitle = document.getElementById('playlist-name-dialog-title');
+const playlistNameInput = document.getElementById('playlist-name-input');
+const playlistNameError = document.getElementById('playlist-name-error');
+const btnClosePlaylistDialog = document.getElementById('btn-close-playlist-dialog');
+const btnCancelPlaylistDialog = document.getElementById('btn-cancel-playlist-dialog');
+const btnSubmitPlaylistDialog = document.getElementById('btn-submit-playlist-dialog');
+
+const playlistSession = new PlaylistSessionController();
+let lastPlaylists = [];
+let allUserPrivatePresets = [];
+let selectedPlaylistId = null;
+let playlistsErrorText = '';
+let playlistPreloading = false;
+let playlistDialogEditId = null;
+const playlistLocalAutoPlayById = new Map();
+const playlistLocalVersionOverrides = new Map();
 
 function clearFirestoreListeners() {
   if (unsubSongs) {
@@ -93,6 +149,14 @@ function clearFirestoreListeners() {
   if (unsubPrivateSongs) {
     unsubPrivateSongs();
     unsubPrivateSongs = null;
+  }
+  if (unsubPlaylists) {
+    unsubPlaylists();
+    unsubPlaylists = null;
+  }
+  if (unsubAllPrivatePresets) {
+    unsubAllPrivatePresets();
+    unsubAllPrivatePresets = null;
   }
   if (unsubUsers) {
     unsubUsers();
@@ -106,6 +170,15 @@ function clearFirestoreListeners() {
     unsubPrivatePresets();
     unsubPrivatePresets = null;
   }
+  lastPlaylists = [];
+  allUserPrivatePresets = [];
+  selectedPlaylistId = null;
+  playlistsErrorText = '';
+  playlistLocalAutoPlayById.clear();
+  playlistLocalVersionOverrides.clear();
+  playlistSession.stop();
+  syncPlaylistPlayerBar();
+  renderPlaylistsUi();
 }
 
 function recordMemberActivity(type, { songTitle = '', detail = '' } = {}) {
@@ -159,6 +232,8 @@ async function teardownSessionAudio() {
     unsubPrivatePresets();
     unsubPrivatePresets = null;
   }
+  playlistSession.stop();
+  syncPlaylistPlayerBar();
   currentLoadedSongCollection = COLLECTIONS.SONGS;
   if (engine.tracks.length || engine.isPlaying) {
     await engine.reset();
@@ -166,6 +241,7 @@ async function teardownSessionAudio() {
   }
   if (adminDialog.open) adminDialog.close();
   if (presetDialog.open) presetDialog.close();
+  if (playlistNameDialog?.open) playlistNameDialog.close();
   if (chordStageDialog.open) chordStageDialog.close();
   if (chordEditorOpen) closeChordEditor();
   closeRecorderPanel();
@@ -230,6 +306,7 @@ authService.subscribe(async (state) => {
   userAdminPill.hidden = !state.isAdmin;
   btnOpenAdmin.hidden = !state.isAdmin;
   btnLibraryAddSong.hidden = !state.isAdmin;
+  if (btnPlaylistNew) btnPlaylistNew.hidden = !state.isAdmin;
   privateLibraryCard.hidden = !state.isAdmin;
   userTopbarActions.hidden = false;
 
@@ -302,6 +379,49 @@ authService.subscribe(async (state) => {
     );
   } else if (state.rulesSetupNeeded) {
     renderBandSongs([], 'Bitte zuerst die Firestore-Regeln für mt_users und mt_songs in Firebase hinterlegen.');
+  }
+
+  if (!unsubPlaylists && !state.rulesSetupNeeded) {
+    unsubPlaylists = libraryService.subscribePlaylists(
+      (playlists) => {
+        playlistsErrorText = '';
+        lastPlaylists = Array.isArray(playlists) ? playlists : [];
+        if (selectedPlaylistId && !lastPlaylists.some((p) => p.id === selectedPlaylistId)) {
+          selectedPlaylistId = null;
+        }
+        if (playlistSession.active && playlistSession.playlistId) {
+          const activePl = lastPlaylists.find((p) => p.id === playlistSession.playlistId);
+          if (activePl) {
+            playlistSession.syncPlaylistData(activePl);
+            syncPlaylistPlayerBar();
+          }
+        }
+        renderPlaylistsUi();
+      },
+      (err) => {
+        const isPerm = err?.code === 'permission-denied' || /permission/i.test(err?.message || '');
+        playlistsErrorText = isPerm
+          ? 'Playlists sind in Firestore noch nicht freigeschaltet: Bitte die mt_playlists-Regel aus firestore.rules in der Firebase Console (unserrezeptbuch-ce759) ergänzen und veröffentlichen.'
+          : 'Playlists konnten nicht geladen werden.';
+        renderPlaylistsUi();
+      }
+    );
+  } else if (state.rulesSetupNeeded) {
+    playlistsErrorText = 'Bitte zuerst die Firestore-Regeln in Firebase hinterlegen.';
+    renderPlaylistsUi();
+  }
+
+  if (!unsubAllPrivatePresets && state.user?.uid && !state.rulesSetupNeeded) {
+    unsubAllPrivatePresets = libraryService.subscribeAllPrivatePresets(
+      state.user.uid,
+      (list) => {
+        allUserPrivatePresets = Array.isArray(list) ? list : [];
+        renderPlaylistsUi();
+      },
+      () => {
+        allUserPrivatePresets = [];
+      }
+    );
   }
 
   if (state.isAdmin && !unsubUsers && !state.rulesSetupNeeded) {
@@ -496,6 +616,7 @@ function updateCacheControlUi() {
 function rerenderSongLists() {
   if (lastBandSongs.length) renderBandSongs(lastBandSongs);
   if (lastPrivateSongs.length && currentAuth.isAdmin) renderPrivateSongs(lastPrivateSongs);
+  renderPlaylistsUi();
 }
 
 btnClearAudioCache.addEventListener('click', async () => {
@@ -656,6 +777,7 @@ function renderBandSongs(songs, errorText = '') {
     isPrivateList: false
   });
   updateCacheControlUi();
+  renderPlaylistsUi();
 }
 
 function renderPrivateSongs(songs, errorText = '') {
@@ -670,8 +792,12 @@ function renderPrivateSongs(songs, errorText = '') {
   updateCacheControlUi();
 }
 
-async function loadBandSong(song) {
-  if (!isApproved()) return;
+async function loadBandSong(song, { presetKey = '', autoPlay = false, fromPlaylist = false } = {}) {
+  if (!isApproved()) return false;
+  if (!fromPlaylist && playlistSession.active) {
+    playlistSession.stop();
+    syncPlaylistPlayerBar();
+  }
   ui.hideError();
   currentLoadedSongCollection =
     song?.collectionName ||
@@ -682,9 +808,41 @@ async function loadBandSong(song) {
     await libraryService.loadSongIntoEngine(song, engine, ({ current, total: tot, label }) => {
       ui.showLoading(`Lade: ${label}`, current, tot);
     });
+
+    if (presetKey) {
+      const mergedPrivate = [];
+      const seenPrivIds = new Set();
+      for (const p of [
+        ...ui.privatePresets,
+        ...allUserPrivatePresets,
+        ...loadLocalPrivatePresets(engine.songId)
+      ]) {
+        if (p?.id && !seenPrivIds.has(p.id)) {
+          seenPrivIds.add(p.id);
+          mergedPrivate.push(p);
+        }
+      }
+      const resolved = resolvePresetSnapshotForLoadedSong(presetKey, {
+        bandPresets: engine.bandPresets,
+        privatePresets: mergedPrivate
+      });
+      if (resolved?.snapshot) {
+        engine.applySnapshot(resolved.snapshot, { presetKey: resolved.presetKey });
+      }
+    }
+
+    if (autoPlay) {
+      await engine.play(0);
+      recordSongPlayIfDue();
+    } else if (fromPlaylist) {
+      engine.seek(0);
+      ui.showToast(`Bereit: „${song.title}“ – Leertaste zum Starten`);
+    }
+    return true;
   } catch (err) {
     currentLoadedSongCollection = COLLECTIONS.SONGS;
     ui.showError(err.message || 'Song konnte nicht geladen werden.');
+    return false;
   } finally {
     ui.hideLoading();
   }
@@ -1152,6 +1310,15 @@ engine.addEventListener('statechange', () => {
 
 engine.addEventListener('ended', () => {
   ui.syncAllState();
+  if (!playlistSession.active || playlistSession.isLoading || engine.isLoopActive()) return;
+  const songsById = new Map(lastBandSongs.map((s) => [s.id, s]));
+  const nextIdx = playlistSession.getNextPlayableIndex(playlistSession.currentIndex, songsById);
+  if (nextIdx === -1) {
+    ui.showToast(`Playlist „${playlistSession.playlistName}“ abgeschlossen`);
+    syncPlaylistPlayerBar();
+    return;
+  }
+  void loadPlaylistIndex(nextIdx, { autoPlay: playlistSession.autoPlay });
 });
 
 // --- Transport & Header Controls ---
@@ -3475,4 +3642,582 @@ btnRecSaveStem?.addEventListener('click', async () => {
     }
     syncRecorderUi();
   }
+});
+
+// --- Band Playlists / Setlists (Rehearsal & Gig Mode) ---
+function getEffectivePlaylistAutoPlay(playlist) {
+  if (!playlist?.id) return false;
+  if (playlistLocalAutoPlayById.has(playlist.id)) {
+    return playlistLocalAutoPlayById.get(playlist.id);
+  }
+  return Boolean(playlist.autoPlay);
+}
+
+function getEffectiveItemPresetKey(playlistId, item) {
+  const overrideKey = `${playlistId}:${item.id}`;
+  if (playlistLocalVersionOverrides.has(overrideKey)) {
+    return playlistLocalVersionOverrides.get(overrideKey);
+  }
+  return item?.presetKey || '';
+}
+
+function syncPlaylistPlayerBar() {
+  if (!playlistPlayerBar) return;
+  if (!playlistSession.active) {
+    playlistPlayerBar.hidden = true;
+    return;
+  }
+
+  playlistPlayerBar.hidden = false;
+  const items = playlistSession.items;
+  const idx = playlistSession.currentIndex;
+  const songsById = new Map(lastBandSongs.map((s) => [s.id, s]));
+
+  if (playlistBarName) {
+    playlistBarName.textContent = playlistSession.playlistName;
+  }
+  if (playlistBarPos) {
+    playlistBarPos.textContent = items.length ? `${idx + 1} / ${items.length}` : '0 / 0';
+  }
+
+  const prevIdx = playlistSession.getPrevPlayableIndex(idx, songsById);
+  const nextIdx = playlistSession.getNextPlayableIndex(idx, songsById);
+  if (btnPlaylistPrev) btnPlaylistPrev.disabled = playlistSession.isLoading || prevIdx === -1;
+  if (btnPlaylistNext) btnPlaylistNext.disabled = playlistSession.isLoading || nextIdx === -1;
+
+  if (chkPlaylistBarAutoplay) {
+    chkPlaylistBarAutoplay.checked = Boolean(playlistSession.autoPlay);
+  }
+
+  if (playlistBarNext) {
+    if (playlistSession.isLoading) {
+      playlistBarNext.textContent = 'Lädt nächsten Song…';
+    } else if (nextIdx !== -1) {
+      const nextItem = items[nextIdx];
+      const nextSong = songsById.get(nextItem.songId);
+      const nextTitle = nextSong?.title || nextItem.songTitle || 'Song';
+      const effKey = getEffectiveItemPresetKey(playlistSession.playlistId, nextItem);
+      const opts = nextSong ? getVersionOptionsForSong(nextSong, allUserPrivatePresets) : [];
+      const optLabel = opts.find((o) => o.key === effKey)?.presetName || nextItem.presetName || '';
+      const suffix = optLabel ? ` (${optLabel})` : '';
+      playlistBarNext.textContent = `→ Als Nächstes: ${nextTitle}${suffix}`;
+    } else {
+      playlistBarNext.textContent = 'Letzter Song der Playlist';
+    }
+  }
+}
+
+async function startPlaylistAt(playlist, index) {
+  if (!playlist || !isApproved()) return;
+  const autoPlay = getEffectivePlaylistAutoPlay(playlist);
+  const started = playlistSession.startAt(playlist, index, { autoPlay });
+  if (!started) return;
+  syncPlaylistPlayerBar();
+  // „▶ Ab hier starten“ starts the first selected song immediately.
+  await loadPlaylistIndex(index, { autoPlay: true });
+}
+
+async function loadPlaylistIndex(index, { autoPlay = false } = {}) {
+  if (!playlistSession.active) return;
+  const songsById = new Map(lastBandSongs.map((s) => [s.id, s]));
+  const items = playlistSession.items;
+  let targetIdx = index;
+  if (targetIdx < 0 || targetIdx >= items.length || !songsById.has(items[targetIdx].songId)) {
+    targetIdx = playlistSession.getNextPlayableIndex(targetIdx - 1, songsById);
+  }
+  if (targetIdx === -1) {
+    ui.showToast('Kein abspielbarer Song mehr in dieser Playlist');
+    playlistSession.finishTransition(playlistSession._runToken);
+    syncPlaylistPlayerBar();
+    return;
+  }
+
+  const targetItem = items[targetIdx];
+  const song = songsById.get(targetItem.songId);
+  const presetKey = getEffectiveItemPresetKey(playlistSession.playlistId, targetItem);
+  const token = playlistSession.beginTransition(targetIdx);
+  syncPlaylistPlayerBar();
+
+  const ok = await loadBandSong(song, { presetKey, autoPlay, fromPlaylist: true });
+  const stillCurrent = playlistSession.finishTransition(token);
+  if (!stillCurrent) {
+    if (ok && engine.isPlaying) engine.pause();
+    return;
+  }
+  syncPlaylistPlayerBar();
+}
+
+function renderPlaylistsUi() {
+  if (!playlistsListEl) return;
+
+  if (playlistsNotice) {
+    if (playlistsErrorText) {
+      playlistsNotice.textContent = playlistsErrorText;
+      playlistsNotice.hidden = false;
+    } else {
+      playlistsNotice.hidden = true;
+    }
+  }
+
+  playlistsListEl.innerHTML = '';
+  if (!lastPlaylists.length) {
+    if (!playlistsErrorText) {
+      const p = document.createElement('p');
+      p.className = 'library-empty';
+      p.textContent = currentAuth.isAdmin
+        ? 'Noch keine Playlists erstellt. Klicke oben rechts auf „+ Neue Playlist“.'
+        : 'Noch keine Band-Playlists vom Admin erstellt.';
+      playlistsListEl.appendChild(p);
+    }
+    if (playlistDetailEl) playlistDetailEl.hidden = true;
+    return;
+  }
+
+  for (const pl of lastPlaylists) {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'playlist-select-chip';
+    chip.classList.toggle('is-selected', pl.id === selectedPlaylistId);
+
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'playlist-chip-name';
+    nameSpan.textContent = pl.name || 'Playlist';
+
+    const count = Array.isArray(pl.items) ? pl.items.length : 0;
+    const metaSpan = document.createElement('span');
+    metaSpan.className = 'playlist-chip-meta mono';
+    metaSpan.textContent = `${count} Songs`;
+
+    chip.append(nameSpan, metaSpan);
+    chip.addEventListener('click', () => {
+      selectedPlaylistId = selectedPlaylistId === pl.id ? null : pl.id;
+      renderPlaylistsUi();
+    });
+    playlistsListEl.appendChild(chip);
+  }
+
+  const selected = lastPlaylists.find((p) => p.id === selectedPlaylistId) || null;
+  renderPlaylistDetail(selected);
+}
+
+function renderPlaylistDetail(playlist) {
+  if (!playlistDetailEl) return;
+  if (!playlist) {
+    playlistDetailEl.hidden = true;
+    return;
+  }
+
+  playlistDetailEl.hidden = false;
+  const items = Array.isArray(playlist.items) ? playlist.items : [];
+  const songsById = new Map(lastBandSongs.map((s) => [s.id, s]));
+
+  if (playlistDetailTitleEl) {
+    playlistDetailTitleEl.textContent = playlist.name || 'Playlist';
+  }
+  if (playlistDetailCountEl) {
+    playlistDetailCountEl.textContent = `${items.length} ${items.length === 1 ? 'Song' : 'Songs'}`;
+  }
+  if (btnPlaylistRename) btnPlaylistRename.hidden = !currentAuth.isAdmin;
+  if (btnPlaylistDelete) btnPlaylistDelete.hidden = !currentAuth.isAdmin;
+  if (playlistAddRowEl) playlistAddRowEl.hidden = !currentAuth.isAdmin;
+
+  if (chkPlaylistAutoplay) {
+    chkPlaylistAutoplay.checked = getEffectivePlaylistAutoPlay(playlist);
+    chkPlaylistAutoplay.disabled = playlistPreloading;
+  }
+  if (btnPlaylistPreload) {
+    const hasPlayable = items.some((it) => songsById.has(it.songId));
+    btnPlaylistPreload.disabled = playlistPreloading || !hasPlayable;
+  }
+
+  if (playlistItemsListEl) {
+    playlistItemsListEl.innerHTML = '';
+    if (!items.length) {
+      const empty = document.createElement('p');
+      empty.className = 'library-empty';
+      empty.textContent = currentAuth.isAdmin
+        ? 'Noch keine Songs in dieser Playlist. Unten einen Band-Song hinzufügen.'
+        : 'Diese Playlist enthält noch keine Songs.';
+      playlistItemsListEl.appendChild(empty);
+    } else {
+      items.forEach((item, idx) => {
+        const song = songsById.get(item.songId) || null;
+        const row = document.createElement('div');
+        row.className = 'playlist-item-row';
+        row.classList.toggle('is-missing', !song);
+
+        const posEl = document.createElement('span');
+        posEl.className = 'playlist-item-pos mono';
+        posEl.textContent = `${idx + 1}.`;
+        row.appendChild(posEl);
+
+        if (currentAuth.isAdmin) {
+          const moveWrap = document.createElement('div');
+          moveWrap.className = 'playlist-item-move';
+
+          const btnUp = document.createElement('button');
+          btnUp.type = 'button';
+          btnUp.className = 'btn btn-ghost btn-sm';
+          btnUp.textContent = '↑';
+          btnUp.title = 'Nach oben';
+          btnUp.disabled = idx === 0;
+          btnUp.addEventListener('click', async () => {
+            if (idx <= 0) return;
+            const next = [...items];
+            [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+            await persistPlaylistItems(playlist.id, next);
+          });
+
+          const btnDown = document.createElement('button');
+          btnDown.type = 'button';
+          btnDown.className = 'btn btn-ghost btn-sm';
+          btnDown.textContent = '↓';
+          btnDown.title = 'Nach unten';
+          btnDown.disabled = idx === items.length - 1;
+          btnDown.addEventListener('click', async () => {
+            if (idx >= items.length - 1) return;
+            const next = [...items];
+            [next[idx], next[idx + 1]] = [next[idx + 1], next[idx]];
+            await persistPlaylistItems(playlist.id, next);
+          });
+
+          moveWrap.append(btnUp, btnDown);
+          row.appendChild(moveWrap);
+        }
+
+        const mainWrap = document.createElement('div');
+        mainWrap.className = 'playlist-item-main';
+        const titleEl = document.createElement('span');
+        titleEl.className = 'playlist-item-title';
+        titleEl.textContent = song
+          ? song.title || 'Unbenannter Song'
+          : `${item.songTitle || 'Gelöschter Song'} (nicht verfügbar)`;
+        mainWrap.appendChild(titleEl);
+
+        if (song && isSongCached(song.id)) {
+          const badge = document.createElement('span');
+          badge.className = 'song-cached-badge';
+          badge.textContent = '⚡ Lokal';
+          badge.title = 'Lokal im Browser gespeichert';
+          mainWrap.appendChild(badge);
+        }
+        row.appendChild(mainWrap);
+
+        const versionSelect = document.createElement('select');
+        versionSelect.className = 'select-input playlist-version-select';
+        versionSelect.ariaLabel = `Version für ${song?.title || item.songTitle || 'Song'}`;
+        versionSelect.disabled = !song;
+
+        const options = getVersionOptionsForSong(song, allUserPrivatePresets);
+        for (const optDef of options) {
+          const opt = document.createElement('option');
+          opt.value = optDef.key;
+          opt.textContent = optDef.label;
+          versionSelect.appendChild(opt);
+        }
+
+        const effectiveKey = getEffectiveItemPresetKey(playlist.id, item);
+        if (effectiveKey && !options.some((o) => o.key === effectiveKey)) {
+          const fallbackOpt = document.createElement('option');
+          fallbackOpt.value = effectiveKey;
+          fallbackOpt.textContent = item.presetName
+            ? `${item.presetName} (Band-Standard aktiv)`
+            : 'Gespeicherte Version (Band-Standard aktiv)';
+          versionSelect.appendChild(fallbackOpt);
+        }
+        versionSelect.value = effectiveKey;
+
+        versionSelect.addEventListener('change', async () => {
+          const nextKey = versionSelect.value;
+          const nextName = options.find((o) => o.key === nextKey)?.presetName || '';
+          if (currentAuth.isAdmin) {
+            const next = items.map((it, i) =>
+              i === idx ? { ...it, presetKey: nextKey, presetName: nextName } : it
+            );
+            await persistPlaylistItems(playlist.id, next);
+          } else {
+            playlistLocalVersionOverrides.set(`${playlist.id}:${item.id}`, nextKey);
+            syncPlaylistPlayerBar();
+          }
+        });
+        row.appendChild(versionSelect);
+
+        const btnStart = document.createElement('button');
+        btnStart.type = 'button';
+        btnStart.className = 'btn btn-primary btn-sm';
+        btnStart.textContent = '▶ Ab hier starten';
+        btnStart.disabled = !song || playlistPreloading;
+        btnStart.addEventListener('click', () => {
+          void startPlaylistAt(playlist, idx);
+        });
+        row.appendChild(btnStart);
+
+        if (currentAuth.isAdmin) {
+          const btnRem = document.createElement('button');
+          btnRem.type = 'button';
+          btnRem.className = 'btn btn-ghost btn-sm';
+          btnRem.textContent = '✕';
+          btnRem.title = 'Aus Playlist entfernen';
+          btnRem.addEventListener('click', async () => {
+            const next = items.filter((_, i) => i !== idx);
+            await persistPlaylistItems(playlist.id, next);
+          });
+          row.appendChild(btnRem);
+        }
+
+        playlistItemsListEl.appendChild(row);
+      });
+    }
+  }
+
+  if (currentAuth.isAdmin && playlistAddSongSelect) {
+    const prevVal = playlistAddSongSelect.value;
+    playlistAddSongSelect.innerHTML = '';
+    const sortedBand = [...lastBandSongs].sort((a, b) =>
+      String(a?.title || '')
+        .trim()
+        .localeCompare(String(b?.title || '').trim(), 'de', { sensitivity: 'base', numeric: true })
+    );
+    if (!sortedBand.length) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = 'Keine Band-Songs vorhanden';
+      playlistAddSongSelect.appendChild(opt);
+      if (btnPlaylistAddSong) btnPlaylistAddSong.disabled = true;
+    } else {
+      for (const s of sortedBand) {
+        const opt = document.createElement('option');
+        opt.value = s.id;
+        opt.textContent = s.title || 'Unbenannter Song';
+        playlistAddSongSelect.appendChild(opt);
+      }
+      if (sortedBand.some((s) => s.id === prevVal)) {
+        playlistAddSongSelect.value = prevVal;
+      }
+      if (btnPlaylistAddSong) btnPlaylistAddSong.disabled = false;
+    }
+  }
+}
+
+async function persistPlaylistItems(playlistId, nextItems) {
+  try {
+    await libraryService.updatePlaylist(playlistId, { items: nextItems });
+  } catch (err) {
+    ui.showError(err?.message || 'Playlist konnte nicht gespeichert werden.');
+  }
+}
+
+function openPlaylistNameDialog({ editPlaylist = null } = {}) {
+  if (!currentAuth.isAdmin || !playlistNameDialog) return;
+  playlistDialogEditId = editPlaylist?.id || null;
+  if (playlistNameDialogTitle) {
+    playlistNameDialogTitle.textContent = editPlaylist
+      ? 'Playlist umbenennen'
+      : 'Neue Playlist erstellen';
+  }
+  if (playlistNameInput) {
+    playlistNameInput.value = editPlaylist?.name || '';
+  }
+  if (playlistNameError) playlistNameError.hidden = true;
+  playlistNameDialog.showModal();
+  playlistNameInput?.focus();
+}
+
+btnPlaylistNew?.addEventListener('click', () => openPlaylistNameDialog());
+btnPlaylistRename?.addEventListener('click', () => {
+  const pl = lastPlaylists.find((p) => p.id === selectedPlaylistId);
+  if (pl) openPlaylistNameDialog({ editPlaylist: pl });
+});
+btnClosePlaylistDialog?.addEventListener('click', () => playlistNameDialog?.close());
+btnCancelPlaylistDialog?.addEventListener('click', () => playlistNameDialog?.close());
+
+playlistNameForm?.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (!currentAuth.isAdmin) return;
+  const name = (playlistNameInput?.value || '').trim();
+  if (!name) return;
+  if (playlistNameError) playlistNameError.hidden = true;
+  if (btnSubmitPlaylistDialog) btnSubmitPlaylistDialog.disabled = true;
+
+  try {
+    if (playlistDialogEditId) {
+      await libraryService.updatePlaylist(playlistDialogEditId, { name });
+      ui.showToast(`Playlist umbenannt in „${name}“`);
+    } else {
+      const newId = await libraryService.createPlaylist({
+        name,
+        autoPlay: false,
+        items: [],
+        uid: currentAuth.user?.uid
+      });
+      selectedPlaylistId = newId;
+      ui.showToast(`Playlist „${name}“ erstellt`);
+    }
+    playlistNameDialog?.close();
+  } catch (err) {
+    if (playlistNameError) {
+      playlistNameError.textContent = err?.message || 'Playlist konnte nicht gespeichert werden.';
+      playlistNameError.hidden = false;
+    }
+  } finally {
+    if (btnSubmitPlaylistDialog) btnSubmitPlaylistDialog.disabled = false;
+  }
+});
+
+btnPlaylistDelete?.addEventListener('click', async () => {
+  if (!currentAuth.isAdmin || !selectedPlaylistId) return;
+  const pl = lastPlaylists.find((p) => p.id === selectedPlaylistId);
+  if (!pl) return;
+  if (!window.confirm(`Playlist „${pl.name}“ wirklich löschen?`)) return;
+  try {
+    await libraryService.deletePlaylist(pl.id);
+    if (playlistSession.active && playlistSession.playlistId === pl.id) {
+      playlistSession.stop();
+      syncPlaylistPlayerBar();
+    }
+    selectedPlaylistId = null;
+    ui.showToast('Playlist gelöscht');
+  } catch (err) {
+    ui.showError(err?.message || 'Playlist konnte nicht gelöscht werden.');
+  }
+});
+
+btnPlaylistClose?.addEventListener('click', () => {
+  selectedPlaylistId = null;
+  renderPlaylistsUi();
+});
+
+btnPlaylistAddSong?.addEventListener('click', async () => {
+  if (!currentAuth.isAdmin || !selectedPlaylistId) return;
+  const pl = lastPlaylists.find((p) => p.id === selectedPlaylistId);
+  const songId = playlistAddSongSelect?.value;
+  const song = lastBandSongs.find((s) => s.id === songId);
+  if (!pl || !song) return;
+  const currentItems = Array.isArray(pl.items) ? pl.items : [];
+  if (currentItems.length >= 100) {
+    ui.showToast('Maximal 100 Einträge pro Playlist erlaubt');
+    return;
+  }
+  const next = [
+    ...currentItems,
+    {
+      id: `pl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      songId: song.id,
+      songTitle: song.title || 'Song',
+      presetKey: '',
+      presetName: ''
+    }
+  ];
+  await persistPlaylistItems(pl.id, next);
+});
+
+chkPlaylistAutoplay?.addEventListener('change', async () => {
+  const pl = lastPlaylists.find((p) => p.id === selectedPlaylistId);
+  if (!pl) return;
+  const nextVal = chkPlaylistAutoplay.checked;
+  playlistLocalAutoPlayById.set(pl.id, nextVal);
+  if (playlistSession.active && playlistSession.playlistId === pl.id) {
+    playlistSession.setAutoPlay(nextVal);
+    syncPlaylistPlayerBar();
+  }
+  if (currentAuth.isAdmin) {
+    try {
+      await libraryService.updatePlaylist(pl.id, { autoPlay: nextVal });
+    } catch (err) {
+      ui.showError(err?.message || 'Auto-Play-Einstellung konnte nicht gespeichert werden.');
+    }
+  }
+});
+
+btnPlaylistPreload?.addEventListener('click', async () => {
+  const pl = lastPlaylists.find((p) => p.id === selectedPlaylistId);
+  if (!pl || playlistPreloading) return;
+  const songsById = new Map(lastBandSongs.map((s) => [s.id, s]));
+  const uniqueSongs = [];
+  const seen = new Set();
+  for (const item of Array.isArray(pl.items) ? pl.items : []) {
+    const s = songsById.get(item.songId);
+    if (s && !seen.has(s.id) && !isSongCached(s.id)) {
+      seen.add(s.id);
+      uniqueSongs.push(s);
+    }
+  }
+
+  if (!uniqueSongs.length) {
+    ui.showToast('Alle Songs dieser Playlist sind bereits lokal im Cache');
+    return;
+  }
+
+  playlistPreloading = true;
+  renderPlaylistDetail(pl);
+  if (playlistPreloadProgress) {
+    playlistPreloadProgress.hidden = false;
+    playlistPreloadLabel.textContent = 'Starte Vorladen…';
+    playlistPreloadPercent.textContent = '0 %';
+    playlistPreloadBar.style.width = '0%';
+  }
+
+  try {
+    for (let i = 0; i < uniqueSongs.length; i += 1) {
+      const s = uniqueSongs[i];
+      await libraryService.preloadSongToCache(s, {
+        onProgress: ({ current, total }) => {
+          if (!playlistPreloadProgress) return;
+          const songFrac = total > 0 ? current / total : 1;
+          const overallPct = Math.min(100, Math.round(((i + songFrac) / uniqueSongs.length) * 100));
+          playlistPreloadLabel.textContent = `Song ${i + 1} / ${uniqueSongs.length}: ${s.title || 'Song'}`;
+          playlistPreloadPercent.textContent = `${overallPct} %`;
+          playlistPreloadBar.style.width = `${overallPct}%`;
+        }
+      });
+    }
+    updateCacheControlUi();
+    rerenderSongLists();
+    ui.showToast(`${uniqueSongs.length} ${uniqueSongs.length === 1 ? 'Song' : 'Songs'} für Offline/Gig vorgeladen`);
+  } catch (err) {
+    ui.showError(err?.message || 'Vorladen fehlgeschlagen.');
+  } finally {
+    playlistPreloading = false;
+    if (playlistPreloadProgress) playlistPreloadProgress.hidden = true;
+    const latest = lastPlaylists.find((p) => p.id === selectedPlaylistId);
+    if (latest) renderPlaylistDetail(latest);
+  }
+});
+
+btnPlaylistPrev?.addEventListener('click', () => {
+  if (!playlistSession.active || playlistSession.isLoading) return;
+  const songsById = new Map(lastBandSongs.map((s) => [s.id, s]));
+  const prevIdx = playlistSession.getPrevPlayableIndex(playlistSession.currentIndex, songsById);
+  if (prevIdx !== -1) {
+    void loadPlaylistIndex(prevIdx, { autoPlay: playlistSession.autoPlay });
+  }
+});
+
+btnPlaylistNext?.addEventListener('click', () => {
+  if (!playlistSession.active || playlistSession.isLoading) return;
+  const songsById = new Map(lastBandSongs.map((s) => [s.id, s]));
+  const nextIdx = playlistSession.getNextPlayableIndex(playlistSession.currentIndex, songsById);
+  if (nextIdx !== -1) {
+    void loadPlaylistIndex(nextIdx, { autoPlay: playlistSession.autoPlay });
+  }
+});
+
+chkPlaylistBarAutoplay?.addEventListener('change', () => {
+  if (!playlistSession.active) return;
+  const nextVal = chkPlaylistBarAutoplay.checked;
+  playlistSession.setAutoPlay(nextVal);
+  if (playlistSession.playlistId) {
+    playlistLocalAutoPlayById.set(playlistSession.playlistId, nextVal);
+  }
+  syncPlaylistPlayerBar();
+  if (selectedPlaylistId === playlistSession.playlistId) {
+    const latest = lastPlaylists.find((p) => p.id === selectedPlaylistId);
+    if (latest) renderPlaylistDetail(latest);
+  }
+});
+
+btnPlaylistExit?.addEventListener('click', () => {
+  playlistSession.stop();
+  syncPlaylistPlayerBar();
+  ui.showToast('Playlist-Modus beendet');
 });

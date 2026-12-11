@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#0b0e14">
   <title>MultiTracker – Web Audio Stem Player</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e14'/%3E%3Crect x='12' y='18' width='8' height='28' rx='3' fill='%2338bdf8'/%3E%3Crect x='28' y='10' width='8' height='44' rx='3' fill='%2322c55e'/%3E%3Crect x='44' y='24' width='8' height='22' rx='3' fill='%23f59e0b'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./css/styles.css?v=20261211e">
-  <script type="module" src="./js/app.js?v=20261211e"></script>
+  <link rel="stylesheet" href="./css/styles.css?v=20261211f">
+  <script type="module" src="./js/app.js?v=20261211f"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -239,6 +239,69 @@
       <!-- Start / Band Library View (Approved Members Only) -->
       <section id="load-view" class="load-view" hidden aria-label="Band-Bibliothek">
         <div class="start-stack">
+          <section id="playlists-card" class="library-card library-card-playlists" aria-label="Playlists und Setlists">
+            <div class="library-header">
+              <div>
+                <h2>Playlists / Setlists</h2>
+                <p class="library-sub">Feste Song-Reihenfolgen mit gespeicherten Versionen für Proben &amp; Gigs</p>
+              </div>
+              <div class="library-header-actions">
+                <button type="button" id="btn-playlist-new" class="btn btn-accent btn-sm" hidden>
+                  + Neue Playlist
+                </button>
+              </div>
+            </div>
+
+            <p id="playlists-notice" class="dialog-error" role="status" hidden></p>
+
+            <div id="playlists-list" class="playlists-list">
+              <p class="library-empty">Lade Playlists…</p>
+            </div>
+
+            <div id="playlist-detail" class="playlist-detail" hidden>
+              <div class="playlist-detail-header">
+                <div class="playlist-detail-title-wrap">
+                  <h3 id="playlist-detail-title">Playlist</h3>
+                  <span id="playlist-detail-count" class="mono playlist-count-pill">0 Songs</span>
+                </div>
+                <div class="playlist-detail-actions">
+                  <button type="button" id="btn-playlist-rename" class="btn btn-ghost btn-sm" hidden>Umbenennen</button>
+                  <button type="button" id="btn-playlist-delete" class="btn btn-danger btn-sm" hidden>Löschen</button>
+                  <button type="button" id="btn-playlist-close" class="btn btn-ghost btn-sm" aria-label="Playlist schließen">✕</button>
+                </div>
+              </div>
+
+              <div class="playlist-controls-row">
+                <label class="checkbox-label" title="Wenn aktiviert, startet der nächste Song nach dem Laden sofort automatisch; sonst wartet er bei 00:00.0 auf die Leertaste">
+                  <input type="checkbox" id="chk-playlist-autoplay">
+                  <span>Auto-Play (nächsten Song automatisch starten)</span>
+                </label>
+                <button type="button" id="btn-playlist-preload" class="btn btn-secondary btn-sm" title="Alle Songs dieser Playlist lokal in den Browser-Cache laden">
+                  ⬇ Alle Songs vorladen
+                </button>
+              </div>
+
+              <div id="playlist-preload-progress" class="upload-progress" hidden>
+                <div class="loading-row">
+                  <span id="playlist-preload-label">Lade Songs vor…</span>
+                  <span id="playlist-preload-percent" class="mono">0 %</span>
+                </div>
+                <div class="progress-track">
+                  <div id="playlist-preload-bar" class="progress-fill" style="width: 0%"></div>
+                </div>
+              </div>
+
+              <div id="playlist-items-list" class="playlist-items-list"></div>
+
+              <div id="playlist-add-row" class="playlist-add-row" hidden>
+                <select id="playlist-add-song-select" class="select-input playlist-add-select" aria-label="Band-Song zur Playlist hinzufügen"></select>
+                <button type="button" id="btn-playlist-add-song" class="btn btn-accent btn-sm">
+                  + Hinzufügen
+                </button>
+              </div>
+            </div>
+          </section>
+
           <section id="band-library-card" class="library-card" aria-label="Band-Songbibliothek">
             <div class="library-header">
               <div>
@@ -285,6 +348,30 @@
       <!-- Active Player & Mixer View (Approved Members Only) -->
       <section id="player-view" class="player-view" hidden aria-label="Multitrack Player und Mischpult">
         <div class="player-main-column">
+          <section id="playlist-player-bar" class="playlist-player-bar" hidden aria-label="Aktive Playlist">
+            <div class="playlist-bar-info">
+              <span class="playlist-bar-badge">SETLIST</span>
+              <strong id="playlist-bar-name" class="playlist-bar-name">Playlist</strong>
+              <span id="playlist-bar-pos" class="mono playlist-bar-pos">1 / 1</span>
+              <span id="playlist-bar-next" class="playlist-bar-next"></span>
+            </div>
+            <div class="playlist-bar-controls">
+              <button type="button" id="btn-playlist-prev" class="btn btn-ghost btn-sm" title="Vorheriger Song in Playlist">
+                ⏮ Zurück
+              </button>
+              <button type="button" id="btn-playlist-next" class="btn btn-ghost btn-sm" title="Nächster Song in Playlist">
+                ⏭ Weiter
+              </button>
+              <label class="checkbox-label playlist-bar-autoplay" title="Nächsten Song nach dem Laden automatisch abspielen">
+                <input type="checkbox" id="chk-playlist-bar-autoplay">
+                <span>Auto-Play</span>
+              </label>
+              <button type="button" id="btn-playlist-exit" class="btn btn-ghost btn-sm" title="Playlist-Modus beenden">
+                ✕ Beenden
+              </button>
+            </div>
+          </section>
+
           <section class="transport-panel" aria-label="Transport und Zeitleiste">
           <div class="transport-controls">
             <div class="transport-buttons">
@@ -1116,6 +1203,37 @@
         <div class="dialog-actions">
           <button type="button" id="btn-cancel-stems-dialog" class="btn btn-ghost">Abbrechen</button>
           <button type="submit" id="btn-save-stems-dialog" class="btn btn-primary">Speichern</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Native Modal Dialog for Playlist Name (Create / Rename) -->
+  <dialog id="playlist-name-dialog" class="modal-dialog modal-dialog-sm" closedby="any" aria-labelledby="playlist-name-dialog-title">
+    <div class="dialog-card">
+      <div class="dialog-header">
+        <h1 id="playlist-name-dialog-title">Neue Playlist erstellen</h1>
+        <button type="button" id="btn-close-playlist-dialog" class="btn btn-ghost btn-sm" aria-label="Playlist-Dialog schließen">✕</button>
+      </div>
+
+      <form id="playlist-name-form" class="dialog-body">
+        <div>
+          <label for="playlist-name-input" class="field-label">Playlist-Name</label>
+          <input
+            type="text"
+            id="playlist-name-input"
+            class="text-input"
+            placeholder="z. B. Gig Weihnachtsfeier"
+            maxlength="100"
+            required
+          >
+        </div>
+
+        <p id="playlist-name-error" class="dialog-error" role="alert" hidden></p>
+
+        <div class="dialog-actions">
+          <button type="button" id="btn-cancel-playlist-dialog" class="btn btn-ghost">Abbrechen</button>
+          <button type="submit" id="btn-submit-playlist-dialog" class="btn btn-primary">Speichern</button>
         </div>
       </form>
     </div>

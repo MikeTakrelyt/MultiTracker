@@ -22,6 +22,7 @@ import {
   buildSongCacheKey,
   decodedSongCache,
   evictSongCache,
+  fetchStemArrayBuffer,
   getCachedStorageBuffer,
   getRecommendedConcurrency,
   putCachedStorageBuffer,
@@ -29,8 +30,8 @@ import {
   runWithConcurrency,
   storagePathToCacheUrl
 } from './audio-cache.js?v=20261204c';
-import { stemNameFromUrl } from './audio-engine.js?v=20261211e';
-import { serializeChordsForFirestore } from './chords.js?v=20261211e';
+import { stemNameFromUrl } from './audio-engine.js?v=20261211f';
+import { serializeChordsForFirestore } from './chords.js?v=20261211f';
 import {
   COLLECTIONS,
   STORAGE_ROOT,
@@ -38,8 +39,10 @@ import {
   db,
   extractR2StemLocation,
   getR2UploadWorkerUrl,
+  resolveProtectedStemUrl,
   storage
-} from './firebase-config.js?v=20261204c';
+} from './firebase-config.js?v=20261211f';
+import { serializePlaylistItemsForFirestore } from './playlist.js?v=20261211f';
 
 const CLICK_NAME_REGEX = /click|klick|metronom|cue|count/i;
 const ACTIVITY_TYPES = new Set(['app_open', 'song_open', 'song_play', 'preset_save']);
@@ -1080,5 +1083,167 @@ export class LibraryService {
       defaultChords,
       cacheSource
     });
+  }
+
+  /**
+   * Subscribes to Band Playlists / Setlists ordered alphabetically (German natural collation).
+   */
+  subscribePlaylists(onUpdate, onError = () => {}) {
+    return onSnapshot(
+      collection(db, COLLECTIONS.PLAYLISTS),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) =>
+            String(a?.name || '')
+              .trim()
+              .localeCompare(String(b?.name || '').trim(), 'de', {
+                sensitivity: 'base',
+                numeric: true
+              })
+          );
+        onUpdate(list);
+      },
+      (err) => onError(err)
+    );
+  }
+
+  async createPlaylist({ name, autoPlay = false, items = [], uid }) {
+    if (!uid) throw new Error('Nicht angemeldet.');
+    const cleanName = String(name || '').trim().slice(0, 100);
+    if (!cleanName) throw new Error('Bitte einen Playlist-Namen eingeben.');
+    const docRef = doc(collection(db, COLLECTIONS.PLAYLISTS));
+    await setDoc(docRef, {
+      name: cleanName,
+      autoPlay: Boolean(autoPlay),
+      items: serializePlaylistItemsForFirestore(items),
+      createdBy: uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+    return docRef.id;
+  }
+
+  async updatePlaylist(playlistId, { name, autoPlay, items } = {}) {
+    if (!playlistId) throw new Error('Playlist-ID fehlt.');
+    const payload = { updatedAt: serverTimestamp() };
+    if (name !== undefined) {
+      const cleanName = String(name || '').trim().slice(0, 100);
+      if (!cleanName) throw new Error('Bitte einen Playlist-Namen eingeben.');
+      payload.name = cleanName;
+    }
+    if (autoPlay !== undefined) {
+      payload.autoPlay = Boolean(autoPlay);
+    }
+    if (items !== undefined) {
+      payload.items = serializePlaylistItemsForFirestore(items);
+    }
+    await updateDoc(doc(db, COLLECTIONS.PLAYLISTS, playlistId), payload);
+  }
+
+  async deletePlaylist(playlistId) {
+    if (!playlistId) return;
+    await deleteDoc(doc(db, COLLECTIONS.PLAYLISTS, playlistId));
+  }
+
+  /**
+   * Subscribes to ALL private presets of the signed-in user across all songs so
+   * Playlist dropdowns can offer user-private versions before a song is loaded.
+   */
+  subscribeAllPrivatePresets(uid, onUpdate, onError = () => {}) {
+    if (!uid) return () => {};
+    return onSnapshot(
+      collection(db, COLLECTIONS.USERS, uid, 'mt_presets'),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => (b.updatedAt?.toMillis?.() || 0) - (a.updatedAt?.toMillis?.() || 0));
+        onUpdate(list);
+      },
+      (err) => onError(err)
+    );
+  }
+
+  /**
+   * Downloads a song's audio stems into the browser Disk Cache without decoding into RAM,
+   * making subsequent playlist transitions near-instant on stage.
+   */
+  async preloadSongToCache(song, { onProgress = () => {} } = {}) {
+    if (!song || !Array.isArray(song.stems) || !song.stems.length) {
+      return { songId: song?.id || null, totalBytes: 0, fromCacheAll: true };
+    }
+
+    let completed = 0;
+    let diskHits = 0;
+    let totalBytes = 0;
+
+    if (song.storageType === 'external') {
+      const resolvedUrls = [];
+      await runWithConcurrency(
+        song.stems,
+        getRecommendedConcurrency(),
+        async (stem, i) => {
+          const displayName = stem.name || stemNameFromUrl(stem.url, `Spur ${i + 1}`);
+          const target = resolveProtectedStemUrl(stem.url);
+          resolvedUrls[i] = target.cacheUrl;
+          const { fromCache, bytes } = await fetchStemArrayBuffer(target.fetchUrl, {
+            songId: song.id || null,
+            displayName,
+            cacheUrl: target.cacheUrl,
+            getAuthToken: target.requiresAuth
+              ? (forceRefresh) => auth.currentUser?.getIdToken(Boolean(forceRefresh))
+              : null
+          });
+          completed += 1;
+          totalBytes += bytes || 0;
+          if (fromCache) diskHits += 1;
+          onProgress({ current: completed, total: song.stems.length, label: displayName });
+        }
+      );
+      if (song.id) {
+        await recordSongCached(song.id, resolvedUrls.filter(Boolean), totalBytes);
+      }
+      return {
+        songId: song.id,
+        totalBytes,
+        fromCacheAll: diskHits === song.stems.length
+      };
+    }
+
+    await runWithConcurrency(
+      song.stems,
+      getRecommendedConcurrency(),
+      async (stem, i) => {
+        const label = stem.name || `Spur ${i + 1}`;
+        const diskHit = await getCachedStorageBuffer(stem.storagePath);
+        let bytes = 0;
+        if (diskHit) {
+          bytes = diskHit.bytes || diskHit.arrayBuffer?.byteLength || 0;
+          diskHits += 1;
+        } else {
+          const blob = await getBlob(ref(storage, stem.storagePath));
+          const arrayBuffer = await blob.arrayBuffer();
+          bytes = arrayBuffer.byteLength;
+          await putCachedStorageBuffer(stem.storagePath, arrayBuffer);
+        }
+        completed += 1;
+        totalBytes += bytes;
+        onProgress({ current: completed, total: song.stems.length, label });
+      }
+    );
+
+    if (song.id) {
+      await recordSongCached(
+        song.id,
+        song.stems.map((s) => storagePathToCacheUrl(s.storagePath)),
+        totalBytes
+      );
+    }
+
+    return {
+      songId: song.id,
+      totalBytes,
+      fromCacheAll: diskHits === song.stems.length
+    };
   }
 }

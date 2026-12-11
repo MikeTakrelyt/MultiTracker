@@ -1,9 +1,9 @@
-import { loadRecorderSettings, saveRecorderSettings } from './storage.js?v=20261211e';
+import { loadRecorderSettings, saveRecorderSettings } from './storage.js?v=20261211f';
 import { Mp3Encoder } from './vendor/lamejs.js';
 
 export const CROSSFADE_SEC = 0.02;
 const MIN_CLIP_DURATION_SEC = 0.05;
-const WORKLET_URL = './js/recorder-worklet.js?v=20261211e';
+const WORKLET_URL = './js/recorder-worklet.js?v=20261211f';
 
 const NORM_TARGET_RMS = Math.pow(10, -14 / 20);
 const NORM_CEILING = Math.pow(10, -1.0 / 20);
