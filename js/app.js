@@ -531,7 +531,13 @@ function renderSongList(containerEl, songs, { errorText = '', emptyText, isPriva
     return;
   }
 
-  for (const song of songs) {
+  const sortedSongs = [...songs].sort((a, b) =>
+    String(a?.title || '')
+      .trim()
+      .localeCompare(String(b?.title || '').trim(), 'de', { sensitivity: 'base', numeric: true })
+  );
+
+  for (const song of sortedSongs) {
     const row = document.createElement('div');
     row.className = 'song-item';
 
