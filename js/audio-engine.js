@@ -7,7 +7,7 @@ import {
   runWithConcurrency
 } from './audio-cache.js?v=20261204c';
 import { detectBpmFromTracks, roundBpm } from './bpm-detector.js?v=20261203c';
-import { normalizeAiLyricTimeline, normalizeChords } from './chords.js?v=20261209b';
+import { normalizeAiLyricTimeline, normalizeChords } from './chords.js?v=20261211b';
 import { auth, extractR2StemLocation, resolveProtectedStemUrl } from './firebase-config.js?v=20261204c';
 import {
   CLICK_BOOST_STEPS,
@@ -18,14 +18,14 @@ import {
   analyzeBackingMixLoudness,
   computeNormalizationGain,
   dbToLinear
-} from './loudness.js?v=20261209b';
+} from './loudness.js?v=20261211b';
 import {
   computeSongId,
   loadMix,
   loadNormalizeSettings,
   saveMix,
   saveNormalizeSettings
-} from './storage.js?v=20261209b';
+} from './storage.js?v=20261211b';
 import {
   DEFAULT_UREI_CONFIG,
   computeUreiEventsInWindow,
@@ -256,6 +256,7 @@ export class AudioEngine extends EventTarget {
     this._playRequestSeq = 0;
     this._activeSources = [];
     this._scheduledLoop = null;
+    this._ignoreLoopForCurrentPlay = false;
 
     this._meterBuf = new Float32Array(1024);
     this._masterMeterState = {
@@ -748,8 +749,9 @@ export class AudioEngine extends EventTarget {
   /**
    * Starts sample-accurate synchronized playback from the current or specified offset.
    * @param {number} [offset]
+   * @param {{ ignoreLoop?: boolean }} [options]
    */
-  async play(offset) {
+  async play(offset, { ignoreLoop = false } = {}) {
     if (!this.tracks.length) return;
     const reqSeq = ++this._playRequestSeq;
     await this.ensureContext();
@@ -760,11 +762,12 @@ export class AudioEngine extends EventTarget {
     }
 
     this._stopActiveSources();
+    this._ignoreLoopForCurrentPlay = Boolean(ignoreLoop);
 
     let startOffset = typeof offset === 'number' ? offset : this.pauseOffset;
     startOffset = Math.max(0, Math.min(this.duration, startOffset));
 
-    if (this.isLoopActive() && (startOffset >= this.loopB || startOffset < this.loopA)) {
+    if (this.isLoopActive() && !this._ignoreLoopForCurrentPlay && (startOffset >= this.loopB || startOffset < this.loopA)) {
       startOffset = this.loopA;
     } else if (startOffset >= this.duration - 0.01) {
       startOffset = 0;
@@ -778,12 +781,21 @@ export class AudioEngine extends EventTarget {
     this.isPlaying = true;
 
     this._activeSources = this._spawnSourceBatch(startWhen, startOffset, token);
-    const segmentEnd = this.isLoopActive() ? this.loopB : this.duration;
+    const segmentEnd =
+      this.isLoopActive() && !this._ignoreLoopForCurrentPlay ? this.loopB : this.duration;
     this._scheduleClickAutomationForSegment(startWhen, startOffset, segmentEnd, {
       cancelAt: this.ctx.currentTime,
       rampInitial: false
     });
     this._startUreiScheduler(startOffset);
+    this.dispatchEvent(new CustomEvent('playbackstart', {
+      detail: {
+        startWhen,
+        startOffset,
+        duration: this.duration,
+        ignoreLoop: this._ignoreLoopForCurrentPlay
+      }
+    }));
     this.dispatchEvent(new CustomEvent('statechange'));
   }
 
@@ -872,6 +884,7 @@ export class AudioEngine extends EventTarget {
 
     stopBatch(this._activeSources);
     this._activeSources = [];
+    this.dispatchEvent(new CustomEvent('playbackstop'));
 
     if (this._scheduledLoop) {
       stopBatch(this._scheduledLoop.sources);
@@ -906,7 +919,7 @@ export class AudioEngine extends EventTarget {
     const elapsed = Math.max(0, this.ctx.currentTime - this.startContextTime);
     const pos = Math.min(this.duration, this.baseOffset + elapsed);
 
-    if (this.isLoopActive()) {
+    if (this.isLoopActive() && !this._ignoreLoopForCurrentPlay) {
       const remaining = this.loopB - pos;
       if (remaining <= 0 && !this._scheduledLoop) {
         this.play(this.loopA);
@@ -933,6 +946,9 @@ export class AudioEngine extends EventTarget {
           });
           this._ureiLoopScheduledUntil = this.loopA;
           this._tickUreiScheduler();
+          this.dispatchEvent(new CustomEvent('playbackloop', {
+            detail: { when: nextWhen, loopA: this.loopA, loopB: this.loopB }
+          }));
         }
       }
     }

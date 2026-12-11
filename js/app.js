@@ -5,7 +5,7 @@ import {
   isSongCached,
   syncDiskCacheIndex
 } from './audio-cache.js?v=20261204c';
-import { AudioEngine } from './audio-engine.js?v=20261209b';
+import { AudioEngine } from './audio-engine.js?v=20261211b';
 import { AuthService } from './auth.js?v=20261204c';
 import {
   attachSheetLyricsToChords,
@@ -14,16 +14,18 @@ import {
   extractLyricLinesFromSheet,
   parseChordSheet,
   transposeChordSheet
-} from './chords.js?v=20261209b';
+} from './chords.js?v=20261211b';
 import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, auth, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261204c';
-import { LibraryService } from './library.js?v=20261209b';
-import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261209b';
-import { UIController, formatTime } from './ui.js?v=20261209b';
+import { LibraryService } from './library.js?v=20261211b';
+import { RecorderEngine } from './recorder-engine.js?v=20261211b';
+import { loadLocalPrivatePresets, saveLocalPrivatePresets } from './storage.js?v=20261211b';
+import { UIController, formatTime } from './ui.js?v=20261211b';
 import { WaveformView } from './waveform.js?v=20261205a';
 
 const engine = new AudioEngine();
 const authService = new AuthService();
 const libraryService = new LibraryService();
+const recorder = new RecorderEngine(engine);
 
 const waveformCanvas = document.getElementById('waveform-canvas');
 const trackWaveformsStack = document.getElementById('track-waveforms-stack');
@@ -166,6 +168,7 @@ async function teardownSessionAudio() {
   if (presetDialog.open) presetDialog.close();
   if (chordStageDialog.open) chordStageDialog.close();
   if (chordEditorOpen) closeChordEditor();
+  closeRecorderPanel();
 }
 
 function parseManualUrlLines(raw) {
@@ -1106,6 +1109,7 @@ adminSongForm.addEventListener('submit', async (e) => {
 // --- Engine Event Wiring ---
 engine.addEventListener('tracksloaded', (e) => {
   closeChordEditor();
+  closeRecorderPanel({ keepClips: false });
   if (currentAuth.isAdmin && engine.songId) {
     const savedAi = loadSavedAiLyrics(engine.songId);
     if (savedAi?.lines?.length) {
@@ -2888,5 +2892,469 @@ songStemsForm?.addEventListener('submit', async (e) => {
       stemsDialogError.hidden = false;
     }
     renderStemsDialogList();
+  }
+});
+
+// --- Overdub Recorder Panel (Admin-only, Pre-Roll, Crossfade Clips, MP3/WAV Export) ---
+const recorderPanel = document.getElementById('recorder-panel');
+const btnRecorderToggle = document.getElementById('btn-recorder-toggle');
+const btnCloseRecorder = document.getElementById('btn-close-recorder');
+const recStatusBadge = document.getElementById('rec-status-badge');
+const recInputMeterFill = document.getElementById('rec-input-meter-fill');
+const recInputClipLed = document.getElementById('rec-input-clip-led');
+const recDeviceSelect = document.getElementById('rec-device-select');
+const recChMono = document.getElementById('rec-ch-mono');
+const recChStereo = document.getElementById('rec-ch-stereo');
+const recPrerollSelect = document.getElementById('rec-preroll-select');
+const chkRecAutoPunch = document.getElementById('chk-rec-auto-punch');
+const btnRecLatMinus = document.getElementById('btn-rec-lat-minus');
+const recLatencyValue = document.getElementById('rec-latency-value');
+const btnRecLatPlus = document.getElementById('btn-rec-lat-plus');
+const btnRecStart = document.getElementById('btn-rec-start');
+const btnRecStop = document.getElementById('btn-rec-stop');
+const btnRecUndo = document.getElementById('btn-rec-undo');
+const btnRecClear = document.getElementById('btn-rec-clear');
+const recMonitorVol = document.getElementById('rec-monitor-vol');
+const recMonitorPct = document.getElementById('rec-monitor-pct');
+const recWaveformCanvas = document.getElementById('rec-waveform-canvas');
+const recClipsList = document.getElementById('rec-clips-list');
+const recTrackNameInput = document.getElementById('rec-track-name');
+const recExportFormatSelect = document.getElementById('rec-export-format');
+const chkRecDefaultMute = document.getElementById('chk-rec-default-mute');
+const chkRecNormalize = document.getElementById('chk-rec-normalize');
+const btnRecSaveStem = document.getElementById('btn-rec-save-stem');
+const recSaveProgress = document.getElementById('rec-save-progress');
+const recSaveLabel = document.getElementById('rec-save-label');
+const recSavePercent = document.getElementById('rec-save-percent');
+const recSaveBar = document.getElementById('rec-save-bar');
+const recError = document.getElementById('rec-error');
+
+let recDrawRaf = null;
+let recSaving = false;
+
+function drawRecorderWaveform() {
+  if (!recWaveformCanvas || !recorder.isOpen) return;
+  const rect = recWaveformCanvas.getBoundingClientRect();
+  const w = Math.max(100, Math.round(rect.width || recWaveformCanvas.clientWidth || 600));
+  const h = Math.max(40, Math.round(rect.height || recWaveformCanvas.clientHeight || 58));
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  if (recWaveformCanvas.width !== w * dpr || recWaveformCanvas.height !== h * dpr) {
+    recWaveformCanvas.width = w * dpr;
+    recWaveformCanvas.height = h * dpr;
+  }
+
+  const ctx2d = recWaveformCanvas.getContext('2d');
+  ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx2d.clearRect(0, 0, w, h);
+
+  const dur = Math.max(0.1, engine.duration || 1);
+  const midY = h / 2;
+
+  // Center baseline
+  ctx2d.strokeStyle = 'rgba(148, 163, 184, 0.2)';
+  ctx2d.lineWidth = 1;
+  ctx2d.beginPath();
+  ctx2d.moveTo(0, midY);
+  ctx2d.lineTo(w, midY);
+  ctx2d.stroke();
+
+  // Draw recorded clips
+  for (const clip of recorder.clips) {
+    const x0 = Math.max(0, (clip.startTime / dur) * w);
+    const x1 = Math.min(w, (clip.endTime / dur) * w);
+    const cw = Math.max(2, x1 - x0);
+    ctx2d.fillStyle = clip.muted ? 'rgba(148, 163, 184, 0.12)' : 'rgba(56, 189, 248, 0.2)';
+    ctx2d.fillRect(x0, 2, cw, h - 4);
+    ctx2d.strokeStyle = clip.muted ? 'rgba(148, 163, 184, 0.45)' : 'rgba(56, 189, 248, 0.65)';
+    ctx2d.strokeRect(x0 + 0.5, 2.5, Math.max(1, cw - 1), h - 5);
+
+    const peaks = clip.peaks;
+    if (peaks?.length) {
+      ctx2d.fillStyle = clip.muted ? 'rgba(148, 163, 184, 0.45)' : '#38bdf8';
+      const maxAmp = h * 0.44;
+      for (let px = Math.floor(x0); px < Math.ceil(x0 + cw); px += 2) {
+        const frac = (px - x0) / Math.max(1, cw);
+        const pIdx = Math.min(peaks.length - 1, Math.max(0, Math.floor(frac * peaks.length)));
+        const barH = Math.max(1, peaks[pIdx] * maxAmp);
+        ctx2d.fillRect(px, midY - barH, 1.5, barH * 2);
+      }
+    }
+  }
+
+  // Highlight active recording span
+  if (recorder.state === 'recording') {
+    const rx0 = Math.max(0, (recorder.punchInSec / dur) * w);
+    const rx1 = Math.min(w, Math.max(rx0 + 2, (recorder.liveRecEndSec / dur) * w));
+    ctx2d.fillStyle = 'rgba(239, 68, 68, 0.35)';
+    ctx2d.fillRect(rx0, 2, rx1 - rx0, h - 4);
+    ctx2d.strokeStyle = '#ef4444';
+    ctx2d.strokeRect(rx0 + 0.5, 2.5, Math.max(1, rx1 - rx0 - 1), h - 5);
+  }
+
+  // Playhead cursor
+  const pos = engine.getCurrentTime();
+  const px = Math.max(0, Math.min(w, (pos / dur) * w));
+  ctx2d.strokeStyle = recorder.state === 'recording' ? '#ef4444' : '#f8fafc';
+  ctx2d.lineWidth = 1.5;
+  ctx2d.beginPath();
+  ctx2d.moveTo(px, 0);
+  ctx2d.lineTo(px, h);
+  ctx2d.stroke();
+}
+
+function ensureRecDrawLoop() {
+  if (recDrawRaf) return;
+  const tick = () => {
+    if (!recorder.isOpen) {
+      recDrawRaf = null;
+      return;
+    }
+    drawRecorderWaveform();
+    recDrawRaf = window.requestAnimationFrame(tick);
+  };
+  recDrawRaf = window.requestAnimationFrame(tick);
+}
+
+function renderRecClipsList() {
+  if (!recClipsList) return;
+  recClipsList.innerHTML = '';
+  if (!recorder.clips.length) {
+    const empty = document.createElement('span');
+    empty.className = 'markers-empty';
+    empty.textContent = 'Noch keine Parts aufgenommen. Stelle den Playhead an den Startpunkt und klicke „● Aufnahme starten“.';
+    recClipsList.appendChild(empty);
+    return;
+  }
+
+  recorder.clips.forEach((clip, idx) => {
+    const chip = document.createElement('div');
+    chip.className = 'rec-clip-chip';
+    chip.classList.toggle('is-muted', Boolean(clip.muted));
+
+    const label = document.createElement('span');
+    label.className = 'mono';
+    label.textContent = `#${idx + 1} ${formatTime(clip.startTime, true)}–${formatTime(clip.endTime, true)}`;
+
+    const btnPlay = document.createElement('button');
+    btnPlay.type = 'button';
+    btnPlay.className = 'btn btn-ghost btn-sm';
+    btnPlay.textContent = '▶';
+    btnPlay.title = 'Diesen Part anhören';
+    btnPlay.disabled = recorder.state !== 'idle' || recSaving;
+    btnPlay.addEventListener('click', () => recorder.previewClip(clip.id));
+
+    const btnMute = document.createElement('button');
+    btnMute.type = 'button';
+    btnMute.className = 'stems-pill-btn is-mute';
+    btnMute.textContent = 'Stumm';
+    btnMute.disabled = recorder.state !== 'idle' || recSaving;
+    btnMute.setAttribute('aria-pressed', String(Boolean(clip.muted)));
+    btnMute.addEventListener('click', () => recorder.toggleClipMute(clip.id));
+
+    const btnDel = document.createElement('button');
+    btnDel.type = 'button';
+    btnDel.className = 'btn btn-ghost btn-sm';
+    btnDel.textContent = '✕';
+    btnDel.title = 'Part löschen';
+    btnDel.disabled = recorder.state !== 'idle' || recSaving;
+    btnDel.addEventListener('click', () => recorder.deleteClip(clip.id));
+
+    chip.append(label, btnPlay, btnMute, btnDel);
+    recClipsList.appendChild(chip);
+  });
+}
+
+function syncRecorderUi() {
+  if (!recorderPanel) return;
+  const cfg = recorder.config;
+  const busy = recorder.state !== 'idle' || recSaving;
+
+  recorderPanel.classList.toggle('is-preroll', recorder.state === 'preroll');
+  recorderPanel.classList.toggle('is-recording', recorder.state === 'recording');
+
+  if (recStatusBadge) {
+    recStatusBadge.classList.remove('is-preroll', 'is-recording');
+    if (recorder.state === 'preroll') {
+      recStatusBadge.classList.add('is-preroll');
+      recStatusBadge.textContent = `Vorlauf ${Math.ceil(recorder.prerollRemainingSec)}…`;
+    } else if (recorder.state === 'recording') {
+      recStatusBadge.classList.add('is-recording');
+      recStatusBadge.textContent = `● AUFNAHME (${formatTime(recorder.liveRecEndSec, true)})`;
+    } else if (recorder.inputReady) {
+      recStatusBadge.textContent = 'Eingang bereit';
+    } else {
+      recStatusBadge.textContent = 'Bereit';
+    }
+  }
+
+  if (recDeviceSelect) {
+    const prev = cfg.deviceId || '';
+    recDeviceSelect.innerHTML = '';
+    const defOpt = document.createElement('option');
+    defOpt.value = '';
+    defOpt.textContent = 'Standard-Eingang';
+    recDeviceSelect.appendChild(defOpt);
+    for (const dev of recorder.devices) {
+      const opt = document.createElement('option');
+      opt.value = dev.deviceId;
+      opt.textContent = dev.label || `Audio-Eingang ${recDeviceSelect.length}`;
+      recDeviceSelect.appendChild(opt);
+    }
+    recDeviceSelect.value = recorder.devices.some((d) => d.deviceId === prev) ? prev : '';
+    recDeviceSelect.disabled = busy;
+  }
+
+  if (recChMono) {
+    recChMono.setAttribute('aria-pressed', String(cfg.channels !== 2));
+    recChMono.disabled = busy;
+  }
+  if (recChStereo) {
+    recChStereo.setAttribute('aria-pressed', String(cfg.channels === 2));
+    recChStereo.disabled = busy;
+  }
+  if (recPrerollSelect) {
+    recPrerollSelect.value = String(cfg.preRollSec ?? 4);
+    recPrerollSelect.disabled = busy;
+  }
+  if (chkRecAutoPunch) {
+    chkRecAutoPunch.checked = Boolean(cfg.autoPunchOut);
+    chkRecAutoPunch.disabled = busy;
+  }
+  if (recLatencyValue) {
+    const ms = Number(cfg.latencyOffsetMs) || 0;
+    recLatencyValue.textContent = `${ms > 0 ? '+' : ''}${ms} ms`;
+  }
+  if (btnRecLatMinus) btnRecLatMinus.disabled = busy;
+  if (btnRecLatPlus) btnRecLatPlus.disabled = busy;
+
+  const isActive = recorder.state !== 'idle';
+  if (btnRecStart) {
+    btnRecStart.hidden = isActive;
+    btnRecStart.disabled = recSaving || !engine.tracks.length;
+  }
+  if (btnRecStop) {
+    btnRecStop.hidden = !isActive;
+    btnRecStop.disabled = recSaving;
+  }
+  if (btnRecUndo) btnRecUndo.disabled = busy || !recorder.undoStack.length;
+  if (btnRecClear) btnRecClear.disabled = busy || !recorder.clips.length;
+
+  const monPct = Math.round((Number(cfg.monitorVolume) ?? 1) * 100);
+  if (recMonitorVol) recMonitorVol.value = String(monPct);
+  if (recMonitorPct) recMonitorPct.textContent = `${monPct} %`;
+
+  if (recExportFormatSelect) {
+    recExportFormatSelect.value = cfg.exportFormat === 'wav' ? 'wav' : 'mp3';
+    recExportFormatSelect.disabled = recSaving;
+  }
+  if (chkRecDefaultMute) {
+    chkRecDefaultMute.checked = Boolean(cfg.defaultMute);
+    chkRecDefaultMute.disabled = recSaving;
+  }
+  if (chkRecNormalize) {
+    chkRecNormalize.checked = Boolean(cfg.normalizeExport);
+    chkRecNormalize.disabled = recSaving;
+  }
+
+  const hasActiveClips = recorder.clips.some((c) => !c.muted);
+  if (btnRecSaveStem) {
+    btnRecSaveStem.disabled = busy || !hasActiveClips || !engine.bandSongId;
+  }
+
+  if (recError) {
+    if (recorder.inputError) {
+      recError.textContent = recorder.inputError;
+      recError.hidden = false;
+    } else if (!recSaving) {
+      recError.hidden = true;
+    }
+  }
+
+  renderRecClipsList();
+  drawRecorderWaveform();
+}
+
+async function openRecorderPanel() {
+  if (!isApproved() || !currentAuth.isAdmin || !engine.bandSongId || !recorderPanel) return;
+  recorder.isOpen = true;
+  recorderPanel.hidden = false;
+  btnRecorderToggle?.setAttribute('aria-expanded', 'true');
+  if (recSaveProgress) recSaveProgress.hidden = true;
+  if (recError) recError.hidden = true;
+  syncRecorderUi();
+  ensureRecDrawLoop();
+  await recorder.armInput();
+  syncRecorderUi();
+}
+
+function closeRecorderPanel({ keepClips = true } = {}) {
+  recorder.isOpen = false;
+  if (recDrawRaf) {
+    window.cancelAnimationFrame(recDrawRaf);
+    recDrawRaf = null;
+  }
+  if (recorderPanel) recorderPanel.hidden = true;
+  btnRecorderToggle?.setAttribute('aria-expanded', 'false');
+  recorder.disarmInput();
+  if (!keepClips) {
+    recorder.clearAllClips({ recordUndo: false });
+  }
+}
+
+recorder.addEventListener('change', syncRecorderUi);
+recorder.addEventListener('meter', (e) => {
+  const { peak = 0, clipped = false } = e.detail || {};
+  if (recInputMeterFill) {
+    const db = peak > 0.0001 ? Math.max(-60, Math.min(0, 20 * Math.log10(peak))) : -60;
+    const pct = Math.round(((db + 60) / 60) * 100);
+    recInputMeterFill.style.setProperty('--rec-level', `${pct}%`);
+  }
+  if (recInputClipLed) {
+    recInputClipLed.classList.toggle('is-clipped', Boolean(clipped));
+  }
+});
+
+btnRecorderToggle?.addEventListener('click', () => {
+  if (recorder.isOpen) closeRecorderPanel();
+  else void openRecorderPanel();
+});
+btnCloseRecorder?.addEventListener('click', () => closeRecorderPanel());
+recInputClipLed?.addEventListener('click', () => recorder.clearInputClip());
+
+recDeviceSelect?.addEventListener('change', () => {
+  void recorder.setInputDeviceAndChannels({ deviceId: recDeviceSelect.value });
+});
+recChMono?.addEventListener('click', () => {
+  void recorder.setInputDeviceAndChannels({ channels: 1 });
+});
+recChStereo?.addEventListener('click', () => {
+  void recorder.setInputDeviceAndChannels({ channels: 2 });
+});
+recPrerollSelect?.addEventListener('change', () => {
+  recorder.setConfig({ preRollSec: Number(recPrerollSelect.value) });
+});
+chkRecAutoPunch?.addEventListener('change', () => {
+  recorder.setConfig({ autoPunchOut: chkRecAutoPunch.checked });
+});
+btnRecLatMinus?.addEventListener('click', () => {
+  const next = Math.max(-100, Math.min(100, (recorder.config.latencyOffsetMs || 0) - 5));
+  recorder.setConfig({ latencyOffsetMs: next });
+});
+btnRecLatPlus?.addEventListener('click', () => {
+  const next = Math.max(-100, Math.min(100, (recorder.config.latencyOffsetMs || 0) + 5));
+  recorder.setConfig({ latencyOffsetMs: next });
+});
+btnRecStart?.addEventListener('click', () => {
+  if (!isApproved() || !currentAuth.isAdmin) return;
+  if (recError) recError.hidden = true;
+  void recorder.startRecording();
+});
+btnRecStop?.addEventListener('click', () => {
+  void recorder.stopRecording();
+});
+btnRecUndo?.addEventListener('click', () => recorder.undo());
+btnRecClear?.addEventListener('click', () => {
+  if (!recorder.clips.length) return;
+  if (window.confirm('Alle aufgenommenen Parts verwerfen?')) {
+    recorder.clearAllClips({ recordUndo: true });
+  }
+});
+recMonitorVol?.addEventListener('input', () => {
+  recorder.setMonitorVolume(Number(recMonitorVol.value) / 100);
+});
+recWaveformCanvas?.addEventListener('click', (e) => {
+  if (recorder.state !== 'idle' || !engine.duration) return;
+  const rect = recWaveformCanvas.getBoundingClientRect();
+  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+  engine.seek(ratio * engine.duration);
+});
+
+recExportFormatSelect?.addEventListener('change', () => {
+  recorder.setConfig({ exportFormat: recExportFormatSelect.value === 'wav' ? 'wav' : 'mp3' });
+});
+chkRecDefaultMute?.addEventListener('change', () => {
+  recorder.setConfig({ defaultMute: chkRecDefaultMute.checked });
+});
+chkRecNormalize?.addEventListener('change', () => {
+  recorder.setConfig({ normalizeExport: chkRecNormalize.checked });
+});
+
+btnRecSaveStem?.addEventListener('click', async () => {
+  if (!isApproved() || !currentAuth.isAdmin || !engine.bandSongId || recSaving) return;
+  if (recorder.state !== 'idle') return;
+  if (recError) recError.hidden = true;
+
+  const currentSong =
+    lastBandSongs.find((s) => s.id === engine.bandSongId) ||
+    lastPrivateSongs.find((s) => s.id === engine.bandSongId);
+  if (!currentSong) {
+    if (recError) {
+      recError.textContent = 'Song-Metadaten nicht gefunden.';
+      recError.hidden = false;
+    }
+    return;
+  }
+
+  const trackName = (recTrackNameInput?.value || '').trim().slice(0, 80) || 'Aufnahme';
+  const format = recorder.config.exportFormat === 'wav' ? 'wav' : 'mp3';
+  const defaultMute = Boolean(recorder.config.defaultMute);
+  const normalizeExport = Boolean(recorder.config.normalizeExport);
+
+  recSaving = true;
+  btnRecSaveStem.disabled = true;
+  btnRecSaveStem.textContent = format === 'mp3' ? 'Codiere MP3…' : 'Erzeuge WAV…';
+  if (recSaveProgress) {
+    recSaveProgress.hidden = false;
+    recSaveLabel.textContent = format === 'mp3' ? 'Codiere MP3 (192 kbps)…' : 'Erzeuge 16-Bit WAV…';
+    recSavePercent.textContent = '10 %';
+    recSaveBar.style.width = '10%';
+  }
+  syncRecorderUi();
+
+  try {
+    // Allow browser to paint encoding state before synchronous MP3 encoding
+    await new Promise((r) => window.setTimeout(r, 20));
+    const file = recorder.renderFinalFile({ trackName, format, normalizeExport });
+
+    const stagedStems = [
+      ...(Array.isArray(currentSong.stems) ? currentSong.stems : []),
+      {
+        isNew: true,
+        file,
+        name: trackName,
+        click: false,
+        defaultMute
+      }
+    ];
+
+    btnRecSaveStem.textContent = 'Lädt hoch…';
+    const updatedSong = await libraryService.saveUpdatedSongStems(currentSong, {
+      stagedStems,
+      removedStems: [],
+      onProgress: ({ current, total, label }) => {
+        if (!recSaveProgress) return;
+        const pct = total > 0 ? Math.min(100, Math.max(10, Math.round((current / total) * 100))) : 50;
+        recSaveLabel.textContent = label;
+        recSavePercent.textContent = `${pct} %`;
+        recSaveBar.style.width = `${pct}%`;
+      }
+    });
+
+    recSaving = false;
+    if (recSaveProgress) recSaveProgress.hidden = true;
+    btnRecSaveStem.textContent = '💾 Als neue Spur speichern';
+    closeRecorderPanel({ keepClips: false });
+    if (recTrackNameInput) recTrackNameInput.value = '';
+    ui.showToast(`Neue Spur „${trackName}“ (${format.toUpperCase()}) gespeichert`);
+    await loadBandSong(updatedSong);
+  } catch (err) {
+    recSaving = false;
+    btnRecSaveStem.textContent = '💾 Als neue Spur speichern';
+    if (recSaveProgress) recSaveProgress.hidden = true;
+    if (recError) {
+      recError.textContent = err?.message || 'Aufnahme konnte nicht gespeichert werden.';
+      recError.hidden = false;
+    }
+    syncRecorderUi();
   }
 });

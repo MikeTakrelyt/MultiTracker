@@ -1,6 +1,7 @@
 const STORAGE_PREFIX = 'multitracker:mix:v1:';
 const PRESETS_PREFIX = 'multitracker:private-presets:v1:';
 const NORMALIZE_STORAGE_KEY = 'multitracker:normalize:v1';
+const RECORDER_STORAGE_KEY = 'multitracker:recorder:v1';
 
 export const DEFAULT_NORMALIZE_SETTINGS = {
   enabled: false,
@@ -9,6 +10,18 @@ export const DEFAULT_NORMALIZE_SETTINGS = {
   targetPeak: -1.0,
   limiterEnabled: true,
   clickBoostDb: 0
+};
+
+export const DEFAULT_RECORDER_SETTINGS = {
+  deviceId: '',
+  channels: 1,
+  preRollSec: 4,
+  autoPunchOut: true,
+  latencyOffsetMs: 0,
+  monitorVolume: 1.0,
+  exportFormat: 'mp3',
+  normalizeExport: true,
+  defaultMute: true
 };
 
 /**
@@ -138,6 +151,44 @@ export function saveNormalizeSettings(settings) {
       limiterEnabled: typeof settings.limiterEnabled === 'boolean' ? settings.limiterEnabled : true,
       clickBoostDb: [0, 3, 6, 9, 12].includes(Number(settings.clickBoostDb)) ? Number(settings.clickBoostDb) : 0
     }));
+  } catch {
+    // Ignore storage quota errors cleanly.
+  }
+}
+
+function normalizeRecorderSettings(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const validPreRolls = [0, 2, 4, 6, 8];
+  const preRollNum = Number(src.preRollSec);
+  const latNum = Number(src.latencyOffsetMs);
+  const monNum = Number(src.monitorVolume);
+  return {
+    deviceId: typeof src.deviceId === 'string' ? src.deviceId.slice(0, 256) : '',
+    channels: Number(src.channels) === 2 ? 2 : 1,
+    preRollSec: validPreRolls.includes(preRollNum) ? preRollNum : DEFAULT_RECORDER_SETTINGS.preRollSec,
+    autoPunchOut: typeof src.autoPunchOut === 'boolean' ? src.autoPunchOut : true,
+    latencyOffsetMs: Number.isFinite(latNum) ? Math.max(-100, Math.min(100, Math.round(latNum))) : 0,
+    monitorVolume: Number.isFinite(monNum) ? Math.max(0, Math.min(1.5, Math.round(monNum * 100) / 100)) : 1.0,
+    exportFormat: src.exportFormat === 'wav' ? 'wav' : 'mp3',
+    normalizeExport: typeof src.normalizeExport === 'boolean' ? src.normalizeExport : true,
+    defaultMute: typeof src.defaultMute === 'boolean' ? src.defaultMute : true
+  };
+}
+
+export function loadRecorderSettings() {
+  try {
+    const raw = window.localStorage.getItem(RECORDER_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_RECORDER_SETTINGS };
+    return normalizeRecorderSettings(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_RECORDER_SETTINGS };
+  }
+}
+
+export function saveRecorderSettings(settings) {
+  if (!settings || typeof settings !== 'object') return;
+  try {
+    window.localStorage.setItem(RECORDER_STORAGE_KEY, JSON.stringify(normalizeRecorderSettings(settings)));
   } catch {
     // Ignore storage quota errors cleanly.
   }

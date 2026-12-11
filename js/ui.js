@@ -5,7 +5,7 @@ import {
   isNoChord,
   normalizeAiLyricTimeline,
   transposeChord
-} from './chords.js?v=20261209b';
+} from './chords.js?v=20261211b';
 
 const FIT_MIXER_STORAGE_KEY = 'multitracker:fit-mixer';
 
@@ -149,6 +149,7 @@ export class UIController {
       btnChordEdit: document.getElementById('btn-chord-edit'),
       btnChordEditorToolbar: document.getElementById('btn-chord-editor-toolbar'),
       btnSongStemsToolbar: document.getElementById('btn-song-stems-toolbar'),
+      btnRecorderToggle: document.getElementById('btn-recorder-toggle'),
       btnToggleChords: document.getElementById('btn-toggle-chords'),
 
       chordStageDialog: document.getElementById('chord-stage-dialog'),
@@ -689,6 +690,9 @@ export class UIController {
     if (this.els.btnSongStemsToolbar) {
       this.els.btnSongStemsToolbar.hidden = !canAdminEdit;
     }
+    if (this.els.btnRecorderToggle) {
+      this.els.btnRecorderToggle.hidden = !canAdminEdit;
+    }
     if (this.els.btnToggleChords) {
       this.els.btnToggleChords.hidden = !(hasAnyTimedData || canAdminEdit);
       this.els.btnToggleChords.setAttribute(
@@ -927,6 +931,10 @@ export class UIController {
     if (this.els.btnChordEdit) this.els.btnChordEdit.hidden = true;
     if (this.els.btnChordEditorToolbar) this.els.btnChordEditorToolbar.hidden = true;
     if (this.els.btnSongStemsToolbar) this.els.btnSongStemsToolbar.hidden = true;
+    if (this.els.btnRecorderToggle) {
+      this.els.btnRecorderToggle.hidden = true;
+      this.els.btnRecorderToggle.setAttribute('aria-expanded', 'false');
+    }
     if (this.els.chordStageDialog?.open) this.els.chordStageDialog.close();
   }
 

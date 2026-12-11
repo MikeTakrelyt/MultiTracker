@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#0b0e14">
   <title>MultiTracker – Web Audio Stem Player</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e14'/%3E%3Crect x='12' y='18' width='8' height='28' rx='3' fill='%2338bdf8'/%3E%3Crect x='28' y='10' width='8' height='44' rx='3' fill='%2322c55e'/%3E%3Crect x='44' y='24' width='8' height='22' rx='3' fill='%23f59e0b'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./css/styles.css?v=20261209b">
-  <script type="module" src="./js/app.js?v=20261211a"></script>
+  <link rel="stylesheet" href="./css/styles.css?v=20261211b">
+  <script type="module" src="./js/app.js?v=20261211b"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -471,6 +471,110 @@
             </div>
           </div>
 
+          <section id="recorder-panel" class="recorder-panel" hidden aria-label="Spur aufnehmen (Overdub-Studio)">
+            <div class="recorder-header">
+              <div class="recorder-title-group">
+                <span class="recorder-title">● Spur aufnehmen (Overdub)</span>
+                <span id="rec-status-badge" class="rec-status-badge">Bereit</span>
+              </div>
+              <div class="recorder-meter-group" aria-label="Eingangs-Pegel">
+                <span class="rec-meter-label">Eingang</span>
+                <div class="rec-meter-bar">
+                  <div id="rec-input-meter-fill" class="rec-meter-fill"></div>
+                </div>
+                <button type="button" id="rec-input-clip-led" class="clip-led" title="Eingangs-Clipping – klicken zum Zurücksetzen">CLIP</button>
+                <button type="button" id="btn-close-recorder" class="btn btn-ghost btn-sm" aria-label="Aufnahme-Bereich schließen">✕</button>
+              </div>
+            </div>
+
+            <div class="recorder-row">
+              <label class="rec-field">
+                <span>Eingang</span>
+                <select id="rec-device-select" class="select-input rec-device-select" aria-label="Audio-Eingangsgerät"></select>
+              </label>
+              <div class="norm-mode-toggle rec-ch-toggle" role="group" aria-label="Eingangskanäle">
+                <button type="button" id="rec-ch-mono" class="norm-mode-btn" aria-pressed="true">Mono</button>
+                <button type="button" id="rec-ch-stereo" class="norm-mode-btn" aria-pressed="false">Stereo</button>
+              </div>
+              <label class="rec-field">
+                <span>Vorlauf</span>
+                <select id="rec-preroll-select" class="select-input" aria-label="Vorlaufzeit vor Aufnahmestart">
+                  <option value="0">0 s</option>
+                  <option value="2">2 s</option>
+                  <option value="4" selected>4 s</option>
+                  <option value="6">6 s</option>
+                  <option value="8">8 s</option>
+                </select>
+              </label>
+              <label class="checkbox-label rec-check-label" title="Wenn A/B-Loop oder Song-Marker-Abschnitt gewählt ist, automatisch dort ein- und aussteigen">
+                <input type="checkbox" id="chk-rec-auto-punch" checked>
+                <span>Auto Punch-Out (Loop/Marker)</span>
+              </label>
+              <div class="rec-latency-box" title="Feinabgleich der Hardware-Latenz (+ ms = spur rückt weiter vor)">
+                <span class="rec-field-label">Latenz:</span>
+                <button type="button" id="btn-rec-lat-minus" class="norm-step-btn">−</button>
+                <span id="rec-latency-value" class="mono rec-latency-val">0 ms</span>
+                <button type="button" id="btn-rec-lat-plus" class="norm-step-btn">+</button>
+              </div>
+            </div>
+
+            <div class="recorder-row recorder-transport-row">
+              <button type="button" id="btn-rec-start" class="btn btn-danger btn-sm">● Aufnahme starten</button>
+              <button type="button" id="btn-rec-stop" class="btn btn-secondary btn-sm" hidden>■ Stopp</button>
+              <button type="button" id="btn-rec-undo" class="btn btn-ghost btn-sm" disabled>↶ Rückgängig</button>
+              <button type="button" id="btn-rec-clear" class="btn btn-ghost btn-sm" disabled>Alles verwerfen</button>
+              <div class="rec-monitor-wrap">
+                <label for="rec-monitor-vol" class="rec-field-label">Abhör-Pegel:</label>
+                <input type="range" id="rec-monitor-vol" class="rec-vol-slider" min="0" max="150" step="5" value="100">
+                <span id="rec-monitor-pct" class="mono rec-latency-val">100 %</span>
+              </div>
+            </div>
+
+            <div class="rec-waveform-wrap">
+              <canvas id="rec-waveform-canvas" class="rec-waveform-canvas" aria-label="Aufnahme-Wellenform"></canvas>
+            </div>
+
+            <div id="rec-clips-list" class="rec-clips-list"></div>
+
+            <div class="recorder-row recorder-export-row">
+              <input
+                type="text"
+                id="rec-track-name"
+                class="text-input rec-track-name"
+                placeholder="z. B. Gitarre (Aufnahme)"
+                maxlength="80"
+                aria-label="Spurname für Export"
+              >
+              <select id="rec-export-format" class="select-input" aria-label="Export-Format">
+                <option value="mp3" selected>MP3 192 kbps (~5 MB)</option>
+                <option value="wav">WAV 16-Bit (verlustfrei)</option>
+              </select>
+              <label class="checkbox-label rec-check-label" title="Neue Spur beim Laden zunächst stumm schalten">
+                <input type="checkbox" id="chk-rec-default-mute" checked>
+                <span>Standardmäßig stumm</span>
+              </label>
+              <label class="checkbox-label rec-check-label" title="Spitzenpegel auf -1,0 dBFS angleichen">
+                <input type="checkbox" id="chk-rec-normalize" checked>
+                <span>Peak normalisieren</span>
+              </label>
+              <button type="button" id="btn-rec-save-stem" class="btn btn-accent btn-sm" disabled>
+                💾 Als neue Spur speichern
+              </button>
+            </div>
+
+            <div id="rec-save-progress" class="upload-progress" hidden>
+              <div class="loading-row">
+                <span id="rec-save-label">Codiere &amp; speichere…</span>
+                <span id="rec-save-percent" class="mono">0 %</span>
+              </div>
+              <div class="progress-track">
+                <div id="rec-save-bar" class="progress-fill" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <p id="rec-error" class="dialog-error" role="alert" hidden></p>
+          </section>
+
           <div id="presets-bar" class="presets-bar" aria-label="Mix-Versionen und Presets">
             <div class="presets-select-group">
               <label for="preset-select" class="presets-label">Version:</label>
@@ -516,6 +620,16 @@
                 title="Stems dieses Songs hinzufügen, entfernen oder sortieren (Admin)"
               >
                 Stems
+              </button>
+              <button
+                type="button"
+                id="btn-recorder-toggle"
+                class="btn btn-sm btn-danger-outline"
+                hidden
+                aria-expanded="false"
+                title="Aufnahme-Bereich zum Einspielen einer neuen Spur öffnen (Admin)"
+              >
+                ● Aufnahme
               </button>
               <button
                 type="button"

@@ -308,6 +308,18 @@ body {
   background: rgba(239, 68, 68, 0.28);
 }
 
+.btn-danger-outline {
+  background: rgba(239, 68, 68, 0.08);
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #fca5a5;
+}
+.btn-danger-outline[aria-pressed="true"],
+.btn-danger-outline[aria-expanded="true"] {
+  background: rgba(239, 68, 68, 0.24);
+  border-color: var(--red);
+  color: #ffffff;
+}
+
 .btn-link {
   appearance: none;
   border: 0;
@@ -2929,6 +2941,185 @@ dialog.modal-dialog::backdrop {
   align-items: center;
   justify-content: flex-start;
   gap: 8px;
+}
+
+/* --- Overdub Recorder Panel --- */
+.recorder-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  background: linear-gradient(180deg, rgba(28, 16, 22, 0.9), rgba(13, 18, 26, 0.95));
+}
+
+.recorder-panel.is-preroll {
+  border-color: rgba(245, 158, 11, 0.75);
+}
+
+.recorder-panel.is-recording {
+  border-color: var(--red);
+  box-shadow: 0 0 0 1px rgba(239, 68, 68, 0.45);
+}
+
+.recorder-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.recorder-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.recorder-title {
+  font-weight: 700;
+  font-size: 0.92rem;
+  color: #fecaca;
+}
+
+.rec-status-badge {
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  background: rgba(148, 163, 184, 0.16);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.rec-status-badge.is-preroll {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: var(--amber);
+  color: #fde68a;
+}
+
+.rec-status-badge.is-recording {
+  background: rgba(239, 68, 68, 0.28);
+  border-color: var(--red);
+  color: #ffffff;
+}
+
+.recorder-meter-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rec-meter-label,
+.rec-field-label {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.rec-meter-bar {
+  width: 110px;
+  height: 10px;
+  border-radius: 999px;
+  background: #090d13;
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.rec-meter-fill {
+  width: var(--rec-level, 0%);
+  height: 100%;
+  background: linear-gradient(90deg, #22c55e 0%, #22c55e 72%, #f59e0b 86%, #ef4444 100%);
+  transition: width 40ms linear;
+}
+
+.recorder-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.rec-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.rec-device-select {
+  max-width: 220px;
+}
+
+.rec-ch-toggle {
+  width: 112px;
+}
+
+.rec-check-label {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.rec-latency-box,
+.rec-monitor-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.rec-latency-val {
+  font-size: 0.78rem;
+  min-width: 44px;
+  text-align: center;
+  color: var(--text-main);
+}
+
+.rec-vol-slider {
+  width: 90px;
+  accent-color: var(--accent);
+}
+
+.rec-waveform-wrap {
+  position: relative;
+  height: 58px;
+  border-radius: var(--radius-sm);
+  background: #090d13;
+  border: 1px solid var(--border-subtle);
+  overflow: hidden;
+}
+
+.rec-waveform-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+}
+
+.rec-clips-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rec-clip-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  background: #0d121a;
+  border: 1px solid var(--border-subtle);
+  font-size: 0.76rem;
+}
+
+.rec-clip-chip.is-muted {
+  opacity: 0.55;
+}
+
+.rec-track-name {
+  flex: 1;
+  min-width: 170px;
 }
 
 /* --- Admin Users List --- */
