@@ -5,7 +5,7 @@ import {
   isSongCached,
   syncDiskCacheIndex
 } from './audio-cache.js?v=20261204c';
-import { AudioEngine } from './audio-engine.js?v=20261215b';
+import { AudioEngine } from './audio-engine.js?v=20261215c';
 import { AuthService } from './auth.js?v=20261211f';
 import {
   attachSheetLyricsToChords,
@@ -15,9 +15,9 @@ import {
   getSongPrompterFlags,
   parseChordSheet,
   transposeChordSheet
-} from './chords.js?v=20261215b';
+} from './chords.js?v=20261215c';
 import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, auth, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261211f';
-import { LibraryService } from './library.js?v=20261215b';
+import { LibraryService } from './library.js?v=20261215c';
 import {
   PlaylistSessionController,
   getVersionOptionsForSong,
@@ -25,7 +25,7 @@ import {
 } from './playlist.js?v=20261211f';
 import { RecorderEngine, measureMp3RoundtripDelayMs } from './recorder-engine.js?v=20261211f';
 import { loadLocalPrivatePresets, loadMix, saveLocalPrivatePresets, saveMix } from './storage.js?v=20261211f';
-import { UIController, formatTime } from './ui.js?v=20261215b';
+import { UIController, formatTime } from './ui.js?v=20261215c';
 import { WaveformView } from './waveform.js?v=20261205a';
 
 const engine = new AudioEngine();
@@ -1984,10 +1984,101 @@ document.getElementById('btn-stage-trans-down').addEventListener('click', () => 
 document.getElementById('btn-stage-trans-up').addEventListener('click', () => adjustTranspose(1));
 document.getElementById('btn-stage-trans-reset').addEventListener('click', () => adjustTranspose(0));
 
+const btnStageFullscreen = document.getElementById('btn-stage-fullscreen');
+let stageWakeLock = null;
+let stageCssFullscreenFallback = false;
+
+function isStageFullscreenActive() {
+  return document.fullscreenElement === chordStageDialog || stageCssFullscreenFallback;
+}
+
+function syncStageFullscreenUi() {
+  const active = isStageFullscreenActive();
+  chordStageDialog?.classList.toggle('is-stage-fullscreen', active);
+  if (btnStageFullscreen) {
+    btnStageFullscreen.textContent = active ? '⤢ Vollbild aus' : '⛶ Vollbild';
+    btnStageFullscreen.setAttribute('aria-pressed', String(active));
+  }
+  ui.invalidateStageLyricLayout();
+  if (chordStageDialog?.open) {
+    ui.syncAllState();
+  }
+}
+
+async function acquireStageWakeLock() {
+  if (stageWakeLock || !navigator.wakeLock?.request) return;
+  try {
+    stageWakeLock = await navigator.wakeLock.request('screen');
+    stageWakeLock?.addEventListener?.('release', () => {
+      stageWakeLock = null;
+    });
+  } catch {
+    // Ignore Wake Lock unsupported or battery-saver denial.
+  }
+}
+
+async function releaseStageWakeLock() {
+  if (!stageWakeLock) return;
+  try {
+    await stageWakeLock.release();
+  } catch {
+    // Ignore release errors.
+  }
+  stageWakeLock = null;
+}
+
+async function toggleStageFullscreen() {
+  if (!chordStageDialog?.open) return;
+  if (isStageFullscreenActive()) {
+    stageCssFullscreenFallback = false;
+    if (document.fullscreenElement === chordStageDialog) {
+      await document.exitFullscreen().catch(() => {});
+    }
+    await releaseStageWakeLock();
+    syncStageFullscreenUi();
+    return;
+  }
+
+  if (typeof chordStageDialog.requestFullscreen === 'function') {
+    try {
+      await chordStageDialog.requestFullscreen();
+      stageCssFullscreenFallback = false;
+    } catch {
+      stageCssFullscreenFallback = true;
+    }
+  } else {
+    stageCssFullscreenFallback = true;
+  }
+  await acquireStageWakeLock();
+  syncStageFullscreenUi();
+}
+
 document.getElementById('btn-chord-stage').addEventListener('click', () => {
   if (!isApproved() || !engine.tracks.length) return;
   chordStageDialog.showModal();
+  ui.invalidateStageLyricLayout();
   ui.syncAllState();
+});
+btnStageFullscreen?.addEventListener('click', () => void toggleStageFullscreen());
+document.addEventListener('fullscreenchange', () => {
+  if (document.fullscreenElement !== chordStageDialog && !stageCssFullscreenFallback) {
+    void releaseStageWakeLock();
+  }
+  syncStageFullscreenUi();
+});
+window.addEventListener('resize', () => {
+  if (chordStageDialog?.open) {
+    ui.invalidateStageLyricLayout();
+    ui.syncAllState();
+  }
+});
+chordStageDialog?.addEventListener('close', () => {
+  stageCssFullscreenFallback = false;
+  if (document.fullscreenElement === chordStageDialog) {
+    void document.exitFullscreen().catch(() => {});
+  }
+  void releaseStageWakeLock();
+  syncStageFullscreenUi();
 });
 document.getElementById('btn-close-stage-dialog').addEventListener('click', () => chordStageDialog.close());
 document.getElementById('btn-stage-play').addEventListener('click', () => {
@@ -2743,6 +2834,12 @@ document.addEventListener('keydown', (e) => {
       undoLastTapSyncChord();
       return;
     }
+  }
+
+  if (chordStageDialog?.open && e.code === 'KeyF' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault();
+    void toggleStageFullscreen();
+    return;
   }
 
   switch (e.code) {

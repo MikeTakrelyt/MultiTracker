@@ -970,6 +970,27 @@ export function getLyricScrollPosition(timeline, currentTime, duration = 0) {
 }
 
 /**
+ * Computes the vertical translateY offset (in px) for a scrollable lyric roll with
+ * variable-height wrapped rows, keeping `floatIdx` aligned at `anchorRatio` of viewportHeight.
+ * @param {Array<number>} rowCenters
+ * @param {number} floatIdx
+ * @param {number} viewportHeight
+ * @param {number} [anchorRatio]
+ * @returns {number}
+ */
+export function computeVariableScrollTranslateY(rowCenters, floatIdx, viewportHeight, anchorRatio = 0.36) {
+  if (!Array.isArray(rowCenters) || !rowCenters.length || !(viewportHeight > 0)) return 0;
+  const maxIdx = rowCenters.length - 1;
+  const clamped = Math.max(0, Math.min(maxIdx, Number(floatIdx) || 0));
+  const i0 = Math.floor(clamped);
+  const i1 = Math.min(maxIdx, i0 + 1);
+  const frac = clamped - i0;
+  const targetY = rowCenters[i0] + (rowCenters[i1] - rowCenters[i0]) * frac;
+  const anchorY = viewportHeight * anchorRatio;
+  return Math.round((anchorY - targetY) * 10) / 10;
+}
+
+/**
  * Extracts every sung lyric line (including standalone lines without chords above them)
  * from a pasted Chord & Lyrics sheet, tagged with its `[Section]` label, while stripping
  * chord lines, section headers, and UG metadata/tab noise.

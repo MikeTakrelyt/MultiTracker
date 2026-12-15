@@ -1092,7 +1092,7 @@ body {
 
 /* --- Fullscreen Stage Chord Prompter Dialog --- */
 .chord-stage-dialog {
-  width: min(94vw, 980px);
+  width: min(96vw, 1180px);
   max-width: none;
   background: #090d14;
   border-color: rgba(56, 189, 248, 0.45);
@@ -1101,7 +1101,7 @@ body {
 .chord-stage-card {
   display: flex;
   flex-direction: column;
-  min-height: min(76vh, 560px);
+  min-height: min(82vh, 660px);
 }
 
 .chord-stage-topbar {
@@ -1138,8 +1138,8 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 28px;
-  padding: 26px 24px 32px;
+  gap: 20px;
+  padding: 20px 24px 26px;
   text-align: center;
 }
 
@@ -1165,17 +1165,16 @@ body {
 }
 
 .stage-lyrics {
-  --stage-lyric-row-h: 34px;
   position: relative;
-  inline-size: min(100%, 760px);
-  block-size: 136px;
-  padding: 0 18px;
+  inline-size: min(100%, 1080px);
+  block-size: min(38vh, 260px);
+  padding: 0 24px;
   border-radius: var(--radius-md);
   background: rgba(13, 18, 26, 0.85);
   border: 1px solid var(--border-subtle);
   overflow: hidden;
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 18%, #000 82%, transparent 100%);
-  mask-image: linear-gradient(to bottom, transparent 0%, #000 18%, #000 82%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 16%, #000 84%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 16%, #000 84%, transparent 100%);
 }
 
 .stage-lyrics[hidden] {
@@ -1189,12 +1188,11 @@ body {
 }
 
 .stage-lyric-row {
-  block-size: var(--stage-lyric-row-h);
-  line-height: var(--stage-lyric-row-h);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: clamp(1rem, 2.4vw, 1.38rem);
+  white-space: normal;
+  overflow-wrap: break-word;
+  padding-block: 7px;
+  line-height: 1.3;
+  font-size: clamp(1.15rem, 2.2vw, 1.55rem);
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -1207,7 +1205,7 @@ body {
 .stage-lyric-row.is-section-header {
   color: #7dd3fc;
   font-weight: 700;
-  font-size: clamp(0.85rem, 1.9vw, 1.08rem);
+  font-size: clamp(0.95rem, 1.8vw, 1.2rem);
   letter-spacing: 0.04em;
 }
 
@@ -1248,6 +1246,75 @@ body {
 
 .chord-stage-next.is-no-chord {
   color: var(--text-muted);
+}
+
+.chord-stage-dialog:fullscreen,
+.chord-stage-dialog.is-stage-fullscreen {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  max-width: 100vw;
+  max-height: 100dvh;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.chord-stage-dialog:fullscreen::backdrop,
+.chord-stage-dialog.is-stage-fullscreen::backdrop {
+  background: #090d14;
+}
+
+.chord-stage-dialog:fullscreen .chord-stage-card,
+.chord-stage-dialog.is-stage-fullscreen .chord-stage-card {
+  height: 100%;
+  min-height: 100%;
+}
+
+.chord-stage-dialog:fullscreen .chord-stage-body,
+.chord-stage-dialog.is-stage-fullscreen .chord-stage-body {
+  padding: 16px clamp(20px, 4vw, 64px) 24px;
+  gap: clamp(14px, 2.2vh, 26px);
+  justify-content: space-between;
+}
+
+.chord-stage-dialog:fullscreen .chord-stage-current,
+.chord-stage-dialog.is-stage-fullscreen .chord-stage-current {
+  font-size: clamp(3.4rem, 9.5vh, 6.4rem);
+}
+
+.chord-stage-dialog:fullscreen .stage-lyrics,
+.chord-stage-dialog.is-stage-fullscreen .stage-lyrics {
+  flex: 1 1 auto;
+  inline-size: 100%;
+  max-inline-size: 1520px;
+  block-size: auto;
+  min-block-size: 44vh;
+  max-block-size: none;
+  padding: 0 clamp(20px, 3vw, 48px);
+}
+
+.chord-stage-dialog:fullscreen .stage-lyric-row,
+.chord-stage-dialog.is-stage-fullscreen .stage-lyric-row {
+  font-size: clamp(1.9rem, 3.6vw, 3.3rem);
+  line-height: 1.28;
+  padding-block: clamp(10px, 1.4vh, 18px);
+}
+
+.chord-stage-dialog:fullscreen .stage-lyric-row.is-section-header,
+.chord-stage-dialog.is-stage-fullscreen .stage-lyric-row.is-section-header {
+  font-size: clamp(1.3rem, 2.4vw, 2.1rem);
+}
+
+.chord-stage-dialog:fullscreen .chord-stage-next.is-primary,
+.chord-stage-dialog.is-stage-fullscreen .chord-stage-next.is-primary {
+  font-size: clamp(1.7rem, 3.8vh, 2.8rem);
+}
+
+.chord-stage-dialog:fullscreen .chord-stage-next.is-secondary,
+.chord-stage-dialog.is-stage-fullscreen .chord-stage-next.is-secondary {
+  font-size: clamp(1.2rem, 2.6vh, 1.9rem);
 }
 
 /* --- Docked Admin Chord Editor & Tap-Sync Side Panel --- */
