@@ -2002,6 +2002,10 @@ function syncStageFullscreenUi() {
   ui.invalidateStageLyricLayout();
   if (chordStageDialog?.open) {
     ui.syncAllState();
+    window.requestAnimationFrame(() => {
+      ui.invalidateStageLyricLayout();
+      if (chordStageDialog?.open) ui.syncAllState();
+    });
   }
 }
 

@@ -1182,6 +1182,7 @@ body {
 }
 
 .stage-lyrics-roll {
+  position: relative;
   display: flex;
   flex-direction: column;
   will-change: transform;
@@ -1259,6 +1260,7 @@ body {
   margin: 0;
   border: 0;
   border-radius: 0;
+  overflow: hidden;
 }
 
 .chord-stage-dialog:fullscreen::backdrop,
@@ -1269,14 +1271,26 @@ body {
 .chord-stage-dialog:fullscreen .chord-stage-card,
 .chord-stage-dialog.is-stage-fullscreen .chord-stage-card {
   height: 100%;
-  min-height: 100%;
+  min-height: 0;
+  max-height: 100%;
+  overflow: hidden;
 }
 
 .chord-stage-dialog:fullscreen .chord-stage-body,
 .chord-stage-dialog.is-stage-fullscreen .chord-stage-body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
   padding: 16px clamp(20px, 4vw, 64px) 24px;
   gap: clamp(14px, 2.2vh, 26px);
   justify-content: space-between;
+}
+
+.chord-stage-dialog:fullscreen .chord-stage-current-wrap,
+.chord-stage-dialog.is-stage-fullscreen .chord-stage-current-wrap,
+.chord-stage-dialog:fullscreen .chord-stage-queue,
+.chord-stage-dialog.is-stage-fullscreen .chord-stage-queue {
+  flex: 0 0 auto;
 }
 
 .chord-stage-dialog:fullscreen .chord-stage-current,
@@ -1286,12 +1300,12 @@ body {
 
 .chord-stage-dialog:fullscreen .stage-lyrics,
 .chord-stage-dialog.is-stage-fullscreen .stage-lyrics {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   inline-size: 100%;
   max-inline-size: 1520px;
-  block-size: auto;
-  min-block-size: 44vh;
-  max-block-size: none;
+  block-size: 0;
+  min-block-size: 160px;
+  max-block-size: 100%;
   padding: 0 clamp(20px, 3vw, 48px);
 }
 
