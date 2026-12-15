@@ -855,12 +855,20 @@ body {
   font-size: 0.85rem;
   font-weight: 500;
   color: var(--text-primary);
+  opacity: 0.46;
+  transition: opacity 0.22s ease, color 0.22s ease;
+}
+
+.transport-lyric-row.is-active {
+  opacity: 1;
+  color: #f8fafc;
 }
 
 .transport-lyric-row.is-instrumental {
   color: #fde68a;
   font-style: italic;
   font-size: 0.78rem;
+  opacity: 0.55;
 }
 
 .transport-lyric-row.is-section-header {
@@ -868,6 +876,17 @@ body {
   font-weight: 700;
   font-size: 0.74rem;
   letter-spacing: 0.04em;
+  opacity: 0.72;
+}
+
+.transport-lyric-row.is-instrumental.is-active {
+  opacity: 1;
+  color: #fde68a;
+}
+
+.transport-lyric-row.is-section-header.is-active {
+  opacity: 1;
+  color: #7dd3fc;
 }
 
 .time-readout {
@@ -1196,11 +1215,19 @@ body {
   font-size: clamp(1.15rem, 2.2vw, 1.55rem);
   font-weight: 600;
   color: var(--text-primary);
+  opacity: 0.46;
+  transition: opacity 0.22s ease, color 0.22s ease;
+}
+
+.stage-lyric-row.is-active {
+  opacity: 1;
+  color: #f8fafc;
 }
 
 .stage-lyric-row.is-instrumental {
   color: #fde68a;
   font-style: italic;
+  opacity: 0.55;
 }
 
 .stage-lyric-row.is-section-header {
@@ -1208,6 +1235,17 @@ body {
   font-weight: 700;
   font-size: clamp(0.95rem, 1.8vw, 1.2rem);
   letter-spacing: 0.04em;
+  opacity: 0.72;
+}
+
+.stage-lyric-row.is-instrumental.is-active {
+  opacity: 1;
+  color: #fde68a;
+}
+
+.stage-lyric-row.is-section-header.is-active {
+  opacity: 1;
+  color: #7dd3fc;
 }
 
 .chord-stage-queue {

@@ -83,6 +83,7 @@ export class UIController {
     this._lyricTimeline = [];
     this._stageLyricCenters = [];
     this._stageLyricViewportSize = '';
+    this._lastActiveLyricIdx = -1;
 
     this.els = {
       loadView: document.getElementById('load-view'),
@@ -700,8 +701,26 @@ export class UIController {
 
     buildRollRows(this.els.transportLyricsRoll, 'transport-lyric-row');
     buildRollRows(this.els.stageLyricsRoll, 'stage-lyric-row');
+    this._lastActiveLyricIdx = -1;
     this.invalidateStageLyricLayout();
     return this._lyricTimeline;
+  }
+
+  _syncActiveLyricRow(activeIndex) {
+    const nextIdx = Number.isInteger(activeIndex) ? activeIndex : -1;
+    if (nextIdx === this._lastActiveLyricIdx) return;
+    const prevIdx = this._lastActiveLyricIdx;
+    this._lastActiveLyricIdx = nextIdx;
+
+    for (const rollEl of [this.els.transportLyricsRoll, this.els.stageLyricsRoll]) {
+      if (!rollEl) continue;
+      if (prevIdx >= 0 && rollEl.children[prevIdx]) {
+        rollEl.children[prevIdx].classList.remove('is-active');
+      }
+      if (nextIdx >= 0 && rollEl.children[nextIdx]) {
+        rollEl.children[nextIdx].classList.add('is-active');
+      }
+    }
   }
 
   invalidateStageLyricLayout() {
@@ -784,6 +803,8 @@ export class UIController {
     const scrollState = hasLyrics
       ? getLyricScrollPosition(timeline, pos, this.engine.duration)
       : { activeIndex: -1, floatIndex: 0 };
+
+    this._syncActiveLyricRow(hasLyrics ? scrollState.activeIndex : -1);
 
     const showTransportLyrics = Boolean(hasAnyTimedData && this.chordsVisible && hasLyrics);
     if (this.els.transportLyrics) {
@@ -978,6 +999,7 @@ export class UIController {
     this.chordsVisible = true;
     this._lyricTimelineSig = '';
     this._lyricTimeline = [];
+    this._lastActiveLyricIdx = -1;
     this.invalidateStageLyricLayout();
     if (this.els.transportLyrics) this.els.transportLyrics.hidden = true;
     if (this.els.transportLyricsRoll) {
