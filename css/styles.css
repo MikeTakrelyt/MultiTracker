@@ -630,6 +630,41 @@ body {
   white-space: nowrap;
 }
 
+.song-prompter-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.song-meta-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(148, 163, 184, 0.06);
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.song-meta-icon.is-inactive {
+  opacity: 0.28;
+}
+
+.song-meta-icon.is-chords.is-active {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.48);
+  color: #7dd3fc;
+}
+
+.song-meta-icon.is-lyrics.is-active {
+  background: rgba(167, 139, 250, 0.18);
+  border-color: rgba(167, 139, 250, 0.5);
+  color: #ddd6fe;
+}
+
 .library-sub {
   margin: 2px 0 0;
   font-size: 0.8rem;

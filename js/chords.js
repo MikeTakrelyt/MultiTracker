@@ -315,6 +315,31 @@ export function serializeChordsForFirestore(chords) {
 }
 
 /**
+ * Checks whether a song document has timed chords and/or teleprompter lyrics.
+ * Accepts both compact Firestore keys (`c`/`l`) and normalized keys (`chord`/`lyric`).
+ * @param {object} song
+ * @returns {{ hasChords: boolean, hasLyrics: boolean }}
+ */
+export function getSongPrompterFlags(song) {
+  const list = Array.isArray(song?.chords) ? song.chords : [];
+  let hasChords = false;
+  let hasLyrics = false;
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const chord = String(item.chord ?? item.c ?? '').trim();
+    if (chord && !isNoChord(chord)) {
+      hasChords = true;
+    }
+    const lyric = String(item.lyric ?? item.l ?? '').trim();
+    if (lyric) {
+      hasLyrics = true;
+    }
+    if (hasChords && hasLyrics) break;
+  }
+  return { hasChords, hasLyrics };
+}
+
+/**
  * Computes word-boundary-snapped `{ before, highlight, after }` slices for a lyric line
  * aligned with a chord column range `[col, nextCol)`.
  * @param {string} line

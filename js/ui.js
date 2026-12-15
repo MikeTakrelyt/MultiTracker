@@ -5,7 +5,7 @@ import {
   isNoChord,
   normalizeAiLyricTimeline,
   transposeChord
-} from './chords.js?v=20261211f';
+} from './chords.js?v=20261215b';
 
 const FIT_MIXER_STORAGE_KEY = 'multitracker:fit-mixer';
 

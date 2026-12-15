@@ -5,18 +5,19 @@ import {
   isSongCached,
   syncDiskCacheIndex
 } from './audio-cache.js?v=20261204c';
-import { AudioEngine } from './audio-engine.js?v=20261211f';
+import { AudioEngine } from './audio-engine.js?v=20261215b';
 import { AuthService } from './auth.js?v=20261211f';
 import {
   attachSheetLyricsToChords,
   buildUgSearchUrl,
   cleanChordSheet,
   extractLyricLinesFromSheet,
+  getSongPrompterFlags,
   parseChordSheet,
   transposeChordSheet
-} from './chords.js?v=20261211f';
+} from './chords.js?v=20261215b';
 import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, auth, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261211f';
-import { LibraryService } from './library.js?v=20261211f';
+import { LibraryService } from './library.js?v=20261215b';
 import {
   PlaylistSessionController,
   getVersionOptionsForSong,
@@ -24,7 +25,7 @@ import {
 } from './playlist.js?v=20261211f';
 import { RecorderEngine, measureMp3RoundtripDelayMs } from './recorder-engine.js?v=20261211f';
 import { loadLocalPrivatePresets, loadMix, saveLocalPrivatePresets, saveMix } from './storage.js?v=20261211f';
-import { UIController, formatTime } from './ui.js?v=20261215a';
+import { UIController, formatTime } from './ui.js?v=20261215b';
 import { WaveformView } from './waveform.js?v=20261205a';
 
 const engine = new AudioEngine();
@@ -675,6 +676,37 @@ function renderSongList(containerEl, songs, { errorText = '', emptyText, isPriva
     titleEl.className = 'song-item-title';
     titleEl.textContent = song.title || 'Unbenannter Song';
     titleRow.appendChild(titleEl);
+
+    const { hasChords, hasLyrics } = getSongPrompterFlags(song);
+    const iconsWrap = document.createElement('span');
+    iconsWrap.className = 'song-prompter-icons';
+
+    const chordIcon = document.createElement('span');
+    chordIcon.className = `song-meta-icon is-chords ${hasChords ? 'is-active' : 'is-inactive'}`;
+    chordIcon.title = hasChords
+      ? 'Akkorde vorhanden (Teleprompter)'
+      : 'Noch keine Akkorde hinterlegt';
+    chordIcon.setAttribute('aria-label', chordIcon.title);
+    chordIcon.innerHTML =
+      '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+      '<path d="M6 12.5V3.5L13 2v9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '<circle cx="4" cy="12.5" r="2" fill="currentColor"/>' +
+      '<circle cx="11" cy="11" r="2" fill="currentColor"/>' +
+      '</svg>';
+
+    const lyricsIcon = document.createElement('span');
+    lyricsIcon.className = `song-meta-icon is-lyrics ${hasLyrics ? 'is-active' : 'is-inactive'}`;
+    lyricsIcon.title = hasLyrics
+      ? 'Lyrics vorhanden (Teleprompter)'
+      : 'Noch keine Lyrics hinterlegt';
+    lyricsIcon.setAttribute('aria-label', lyricsIcon.title);
+    lyricsIcon.innerHTML =
+      '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+      '<path d="M2.5 4h11M2.5 8h8M2.5 12h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
+      '</svg>';
+
+    iconsWrap.append(chordIcon, lyricsIcon);
+    titleRow.appendChild(iconsWrap);
 
     if (isSongCached(song.id)) {
       const badgeEl = document.createElement('span');
