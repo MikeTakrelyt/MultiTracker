@@ -5,19 +5,21 @@ import {
   isSongCached,
   syncDiskCacheIndex
 } from './audio-cache.js?v=20261204c';
-import { AudioEngine } from './audio-engine.js?v=20261215c';
+import { AudioEngine } from './audio-engine.js?v=20261215f';
 import { AuthService } from './auth.js?v=20261211f';
 import {
+  aiLyricsToChordEntries,
   attachSheetLyricsToChords,
   buildUgSearchUrl,
   cleanChordSheet,
   extractLyricLinesFromSheet,
   getSongPrompterFlags,
+  isNoChord,
   parseChordSheet,
   transposeChordSheet
-} from './chords.js?v=20261215c';
+} from './chords.js?v=20261215f';
 import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, auth, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261211f';
-import { LibraryService } from './library.js?v=20261215c';
+import { LibraryService } from './library.js?v=20261215f';
 import {
   PlaylistSessionController,
   getVersionOptionsForSong,
@@ -25,7 +27,7 @@ import {
 } from './playlist.js?v=20261211f';
 import { RecorderEngine, measureMp3RoundtripDelayMs } from './recorder-engine.js?v=20261211f';
 import { loadLocalPrivatePresets, loadMix, saveLocalPrivatePresets, saveMix } from './storage.js?v=20261211f';
-import { UIController, formatTime } from './ui.js?v=20261215e';
+import { UIController, formatTime } from './ui.js?v=20261215f';
 import { WaveformView } from './waveform.js?v=20261205a';
 
 const engine = new AudioEngine();
@@ -677,7 +679,10 @@ function renderSongList(containerEl, songs, { errorText = '', emptyText, isPriva
     titleEl.textContent = song.title || 'Unbenannter Song';
     titleRow.appendChild(titleEl);
 
-    const { hasChords, hasLyrics } = getSongPrompterFlags(song);
+    const flags = getSongPrompterFlags(song);
+    const hasChords = flags.hasChords;
+    const hasLyrics =
+      flags.hasLyrics || (currentAuth.isAdmin && hasLocalAiLyricsForBandSong(song.id));
     const iconsWrap = document.createElement('span');
     iconsWrap.className = 'song-prompter-icons';
 
@@ -1304,6 +1309,7 @@ engine.addEventListener('tracksloaded', (e) => {
     const savedAi = loadSavedAiLyrics(engine.songId);
     if (savedAi?.lines?.length) {
       engine.setAiLyrics(savedAi.lines, savedAi.offset);
+      setLocalAiLyricsBandFlag(engine.bandSongId, true);
     }
   }
   ui.renderLoadedSong();
@@ -1513,6 +1519,7 @@ document.getElementById('btn-delete-click-cue').addEventListener('click', () => 
 // --- Live Chord Prompter, Stage View & Docked Admin Tap-Sync Editor ---
 const CHORD_SHEET_STORAGE_PREFIX = 'multitracker:chord-sheet:';
 const AI_LYRICS_STORAGE_PREFIX = 'multitracker:ai-lyrics:';
+const AI_LYRICS_BAND_PREFIX = 'multitracker:ai-lyrics-band:';
 const VOCAL_STEM_HINT_REGEX = /hauptstimme|lead\s*voc|vocals?|gesang|stimme|voice|sing/i;
 const btnChordEdit = document.getElementById('btn-chord-edit');
 const btnChordEditorToolbar = document.getElementById('btn-chord-editor-toolbar');
@@ -1588,22 +1595,46 @@ function loadSavedAiLyrics(songId) {
   }
 }
 
-function saveAiLyricsLocally(songId, { lines, offset = 0 }) {
+function hasLocalAiLyricsForBandSong(bandSongId) {
+  if (!bandSongId) return false;
+  try {
+    return window.localStorage.getItem(`${AI_LYRICS_BAND_PREFIX}${bandSongId}`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function setLocalAiLyricsBandFlag(bandSongId, present) {
+  if (!bandSongId) return;
+  try {
+    if (present) {
+      window.localStorage.setItem(`${AI_LYRICS_BAND_PREFIX}${bandSongId}`, '1');
+    } else {
+      window.localStorage.removeItem(`${AI_LYRICS_BAND_PREFIX}${bandSongId}`);
+    }
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+function saveAiLyricsLocally(songId, { lines, offset = 0 }, bandSongId = null) {
   if (!songId) return;
   try {
     window.localStorage.setItem(
       `${AI_LYRICS_STORAGE_PREFIX}${songId}`,
       JSON.stringify({ lines, offset })
     );
+    setLocalAiLyricsBandFlag(bandSongId, Array.isArray(lines) && lines.length > 0);
   } catch {
     // Ignore storage quota or private mode errors.
   }
 }
 
-function clearSavedAiLyrics(songId) {
+function clearSavedAiLyrics(songId, bandSongId = null) {
   if (!songId) return;
   try {
     window.localStorage.removeItem(`${AI_LYRICS_STORAGE_PREFIX}${songId}`);
+    setLocalAiLyricsBandFlag(bandSongId, false);
   } catch {
     // Ignore storage errors.
   }
@@ -1888,7 +1919,23 @@ function openChordEditor() {
   if (savedSheet.trim()) {
     chordSeqInput.value = savedSheet;
   } else if (engine.chords.length) {
-    chordSeqInput.value = engine.chords.map((c) => c.chord).join(' | ');
+    const hasRealChords = engine.chords.some((c) => c?.chord && !isNoChord(c.chord));
+    if (hasRealChords) {
+      chordSeqInput.value = engine.chords.map((c) => c.chord).join(' | ');
+    } else {
+      const rebuilt = [];
+      let lastSec = '';
+      for (const c of engine.chords) {
+        const line = String(c.lyric || '').trim();
+        if (!line) continue;
+        if (c.section && c.section !== lastSec) {
+          rebuilt.push(`[${c.section}]`);
+          lastSec = c.section;
+        }
+        rebuilt.push(line);
+      }
+      chordSeqInput.value = rebuilt.join('\n');
+    }
   } else {
     chordSeqInput.value = '';
   }
@@ -2215,10 +2262,15 @@ btnAiAlignLyrics.addEventListener('click', async () => {
     }
 
     engine.setAiLyrics(alignedLines, engine.aiLyricsOffset);
-    saveAiLyricsLocally(engine.songId, {
-      lines: engine.aiLyrics,
-      offset: engine.aiLyricsOffset
-    });
+    saveAiLyricsLocally(
+      engine.songId,
+      {
+        lines: engine.aiLyrics,
+        offset: engine.aiLyricsOffset
+      },
+      engine.bandSongId
+    );
+    rerenderSongLists();
     ui.setChordsVisible(true);
     syncAiLyricsUi();
     ui.showToast(`AI-Sync fertig: ${data.matchedCount} / ${data.totalInput} Zeilen getimt (${data.model})`);
@@ -2234,7 +2286,11 @@ btnAiAlignLyrics.addEventListener('click', async () => {
 function adjustAiOffset(delta) {
   if (!currentAuth.isAdmin || !engine.aiLyrics.length) return;
   const next = engine.setAiLyricsOffset((engine.aiLyricsOffset || 0) + delta);
-  saveAiLyricsLocally(engine.songId, { lines: engine.aiLyrics, offset: next });
+  saveAiLyricsLocally(
+    engine.songId,
+    { lines: engine.aiLyrics, offset: next },
+    engine.bandSongId
+  );
   syncAiLyricsUi();
 }
 
@@ -2244,7 +2300,8 @@ document.getElementById('btn-ai-offset-plus').addEventListener('click', () => ad
 document.getElementById('btn-ai-lyrics-clear').addEventListener('click', () => {
   if (!currentAuth.isAdmin) return;
   engine.setAiLyrics([], 0);
-  clearSavedAiLyrics(engine.songId);
+  clearSavedAiLyrics(engine.songId, engine.bandSongId);
+  rerenderSongLists();
   syncAiLyricsUi();
   ui.showToast('AI-Timing entfernt – wieder Akkord-Timing aktiv');
 });
@@ -2322,16 +2379,31 @@ btnSaveBandChords.addEventListener('click', async () => {
   btnSaveBandChords.disabled = true;
   btnSaveBandChords.textContent = 'Speichert…';
   try {
-    if (engine.chords.length > 0 && !engine.chords.some((c) => Boolean(c.lyric)) && parsedSheet.hasLyrics) {
+    let hasRealChords = engine.chords.some((c) => c?.chord && !isNoChord(c.chord));
+    if (!hasRealChords && engine.aiLyrics.length > 0) {
+      const lyricOnlyChords = aiLyricsToChordEntries(
+        engine.aiLyrics,
+        engine.duration,
+        engine.aiLyricsOffset
+      );
+      if (lyricOnlyChords.length > 0) {
+        engine.setChords(lyricOnlyChords);
+      }
+    } else if (engine.chords.length > 0 && !engine.chords.some((c) => Boolean(c.lyric)) && parsedSheet.hasLyrics) {
       const { chords: enriched, matchedCount } = attachSheetLyricsToChords(engine.chords, parsedSheet.items);
       if (matchedCount > 0) {
         engine.setChords(enriched);
       }
     }
+    hasRealChords = engine.chords.some((c) => c?.chord && !isNoChord(c.chord));
     await libraryService.saveSongChords(engine.bandSongId, engine.chords, currentLoadedSongCollection);
-    ui.setChordsVisible(engine.chords.length > 0);
+    ui.setChordsVisible(engine.chords.length > 0 || engine.aiLyrics.length > 0);
     closeChordEditor();
-    ui.showToast('Akkorde in Firestore gespeichert');
+    ui.showToast(
+      !hasRealChords && engine.chords.some((c) => Boolean(c.lyric))
+        ? 'Lyrics für die Band in Firestore gespeichert'
+        : 'Akkorde in Firestore gespeichert'
+    );
   } catch (err) {
     const isPerm = err?.code === 'permission-denied' || /permission/i.test(err?.message || '');
     chordEditorError.textContent = isPerm

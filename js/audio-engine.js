@@ -7,7 +7,7 @@ import {
   runWithConcurrency
 } from './audio-cache.js?v=20261204c';
 import { detectBpmFromTracks, roundBpm } from './bpm-detector.js?v=20261203c';
-import { normalizeAiLyricTimeline, normalizeChords } from './chords.js?v=20261215c';
+import { normalizeAiLyricTimeline, normalizeChords } from './chords.js?v=20261215f';
 import { auth, extractR2StemLocation, resolveProtectedStemUrl } from './firebase-config.js?v=20261211f';
 import {
   CLICK_BOOST_STEPS,

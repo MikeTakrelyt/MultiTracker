@@ -1150,3 +1150,31 @@ export function normalizeAiLyricTimeline(list, duration = 0, offsetSeconds = 0) 
 
   return timeline;
 }
+
+/**
+ * Converts AI vocal-aligned lyric lines into `N.C.` chord/lyric entries so
+ * lyrics-only songs can be saved in `mt_songs.chords` for all band members
+ * and recognized cleanly by `getSongPrompterFlags()` and `buildLyricTimeline()`.
+ * @param {Array<{ time: number, endTime?: number, text: string, section?: string }>} aiLyrics
+ * @param {number} [duration]
+ * @param {number} [offsetSeconds]
+ * @returns {Array<object>}
+ */
+export function aiLyricsToChordEntries(aiLyrics, duration = 0, offsetSeconds = 0) {
+  const timeline = normalizeAiLyricTimeline(aiLyrics, duration, offsetSeconds);
+  const raw = [];
+  for (const cue of timeline) {
+    if (cue.isInstrumental || cue.isSectionHeader) continue;
+    const lyric = String(cue.text || '').trim().slice(0, 160);
+    if (!lyric) continue;
+    raw.push({
+      time: cue.time,
+      chord: 'N.C.',
+      lyric,
+      section: cue.section || '',
+      col: 0,
+      nextCol: 0
+    });
+  }
+  return normalizeChords(raw, duration);
+}
