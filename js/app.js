@@ -24,7 +24,7 @@ import {
 } from './playlist.js?v=20261211f';
 import { RecorderEngine, measureMp3RoundtripDelayMs } from './recorder-engine.js?v=20261211f';
 import { loadLocalPrivatePresets, loadMix, saveLocalPrivatePresets, saveMix } from './storage.js?v=20261211f';
-import { UIController, formatTime } from './ui.js?v=20261211f';
+import { UIController, formatTime } from './ui.js?v=20261215a';
 import { WaveformView } from './waveform.js?v=20261205a';
 
 const engine = new AudioEngine();

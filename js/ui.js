@@ -732,7 +732,7 @@ export class UIController {
       );
     }
     if (this.els.chordPrompter) {
-      this.els.chordPrompter.hidden = !(hasChords && this.chordsVisible);
+      this.els.chordPrompter.hidden = !(hasAnyTimedData && this.chordsVisible);
     }
 
     const transpose = this.engine.chordTranspose || 0;

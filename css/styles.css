@@ -787,9 +787,9 @@ body {
 
 .transport-lyrics {
   --lyric-row-h: 20px;
-  flex: 1 1 250px;
-  min-inline-size: 180px;
-  max-inline-size: 560px;
+  flex: 1 1 260px;
+  min-inline-size: 200px;
+  max-inline-size: none;
   position: relative;
   block-size: 62px;
   padding: 1px 12px;
@@ -925,7 +925,7 @@ body {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 12px;
   padding: 9px 12px;
   border-radius: var(--radius-md);
@@ -992,8 +992,8 @@ body {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  flex: 1;
-  min-width: 170px;
+  flex: 0 0 auto;
+  min-width: 112px;
 }
 
 .chord-next-slots {
@@ -1035,6 +1035,7 @@ body {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  margin-left: auto;
 }
 
 .chord-transpose-group {
