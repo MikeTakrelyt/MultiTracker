@@ -6,8 +6,12 @@ const PROFILE_CACHE_TTL_MS = 15_000;
 const PROFILE_CACHE_MAX = 200;
 const GEMINI_INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1/interactions';
 const GEMINI_ALIGN_MODEL = 'gemini-4-hydrogen';
+const OPENAI_FILES_URL = 'https://api.openai.com/v1/files';
+const OPENAI_RESPONSES_URL = 'https://api.openai.com/v1/responses';
+const OPENAI_CHORD_MODEL = 'gpt-6.3-astra';
 const MAX_AI_AUDIO_BYTES = 14 * 1024 * 1024;
 const MAX_AI_LYRIC_LINES = 200;
+const MAX_AI_CHORD_ITEMS = 300;
 
 let cachedJwks = null;
 let cachedJwksExpiry = 0;
@@ -579,6 +583,335 @@ async function handleAlignLyricsWithGemini(request, env) {
   );
 }
 
+export function extractOpenAiResponseText(responseJson) {
+  if (typeof responseJson?.output_text === 'string' && responseJson.output_text.trim()) {
+    return responseJson.output_text;
+  }
+  const output = Array.isArray(responseJson?.output) ? responseJson.output : [];
+  for (let i = output.length - 1; i >= 0; i -= 1) {
+    const item = output[i];
+    if (item?.type === 'message' && Array.isArray(item.content)) {
+      const texts = item.content
+        .filter((part) => (part?.type === 'output_text' || part?.type === 'text') && typeof part.text === 'string')
+        .map((part) => part.text);
+      if (texts.length) return texts.join('');
+    }
+  }
+  return '';
+}
+
+export function estimateAstraCostUsd(usage) {
+  const inputTokens = Math.max(0, Math.round(Number(usage?.input_tokens) || 0));
+  const cachedInputTokens = Math.max(
+    0,
+    Math.min(inputTokens, Math.round(Number(usage?.input_tokens_details?.cached_tokens) || 0))
+  );
+  const uncachedInputTokens = Math.max(0, inputTokens - cachedInputTokens);
+  const outputTokens = Math.max(0, Math.round(Number(usage?.output_tokens) || 0));
+  const reasoningTokens = Math.max(
+    0,
+    Math.round(Number(usage?.output_tokens_details?.reasoning_tokens) || 0)
+  );
+
+  const isLongContext = inputTokens > 272_000;
+  const inRate = isLongContext ? 16.0 : 8.0;
+  const cachedRate = isLongContext ? 0.8 : 0.4;
+  const outRate = isLongContext ? 60.0 : 40.0;
+
+  const cost =
+    (uncachedInputTokens / 1_000_000) * inRate +
+    (cachedInputTokens / 1_000_000) * cachedRate +
+    (outputTokens / 1_000_000) * outRate;
+
+  return {
+    inputTokens,
+    cachedInputTokens,
+    outputTokens,
+    reasoningTokens,
+    estimatedCostUsd: Math.round(cost * 10000) / 10000
+  };
+}
+
+export function normalizeAlignedChordTimestamps(rawPairs, sourceItems, maxDuration = Infinity) {
+  const cap = Number.isFinite(maxDuration) && maxDuration > 0 ? maxDuration : Infinity;
+  const srcList = Array.isArray(sourceItems) ? sourceItems : [];
+  const aligned = [];
+  const seenIdx = new Set();
+
+  for (const row of Array.isArray(rawPairs) ? rawPairs : []) {
+    const idx = Number(row?.index);
+    const timeSec = Number(row?.timeSeconds);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= srcList.length) continue;
+    if (seenIdx.has(idx)) continue;
+    if (!Number.isFinite(timeSec) || timeSec < 0) continue;
+
+    seenIdx.add(idx);
+    const src = srcList[idx];
+    const clamped = Math.round(Math.max(0, Math.min(cap, timeSec)) * 100) / 100;
+    aligned.push({
+      index: idx,
+      time: clamped,
+      chord: src.chord,
+      lyric: src.lyric || '',
+      section: src.section || '',
+      col: Number(src.col) || 0,
+      nextCol: Number(src.nextCol) || 0
+    });
+  }
+
+  aligned.sort((a, b) => a.index - b.index);
+  for (let i = 1; i < aligned.length; i += 1) {
+    if (aligned[i].time < aligned[i - 1].time + 0.05) {
+      aligned[i].time = Math.min(cap, Math.round((aligned[i - 1].time + 0.05) * 100) / 100);
+    }
+  }
+
+  return aligned;
+}
+
+async function handleAlignChordsWithOpenAi(request, env) {
+  if (!String(env.OPENAI_API_KEY || '').trim()) {
+    return jsonResponse(
+      { error: 'OPENAI_API_KEY Secret ist im Cloudflare Worker noch nicht gesetzt (npx wrangler secret put OPENAI_API_KEY).' },
+      503,
+      request,
+      env
+    );
+  }
+
+  const contentType = String(request.headers.get('Content-Type') || '').toLowerCase();
+  let audioBytes = null;
+  let uploadFilename = 'backing_mix.mp3';
+  let mimeType = 'audio/mpeg';
+  let rawPayload = null;
+  let stemKey = null;
+
+  if (contentType.includes('multipart/form-data')) {
+    let form;
+    try {
+      form = await request.formData();
+    } catch {
+      return jsonResponse({ error: 'Ungültiges Multipart-Formular.' }, 400, request, env);
+    }
+    const audioField = form.get('audio');
+    const payloadField = form.get('payload');
+    if (!audioField || typeof audioField.arrayBuffer !== 'function') {
+      return jsonResponse({ error: 'Keine Audio-Datei im Feld „audio“ übergeben.' }, 400, request, env);
+    }
+    if (typeof audioField.size === 'number' && audioField.size > MAX_AI_AUDIO_BYTES) {
+      return jsonResponse({ error: 'Audio-Datei ist größer als 14 MB.' }, 413, request, env);
+    }
+    try {
+      rawPayload = JSON.parse(String(payloadField || '{}'));
+    } catch {
+      return jsonResponse({ error: 'Ungültige JSON-Metadaten im Feld „payload“.' }, 400, request, env);
+    }
+    audioBytes = await audioField.arrayBuffer();
+    if (audioBytes.byteLength > MAX_AI_AUDIO_BYTES) {
+      return jsonResponse({ error: 'Audio-Datei ist größer als 14 MB.' }, 413, request, env);
+    }
+    uploadFilename = sanitizeFilename(audioField.name || 'backing_mix.mp3');
+    const detected = inferAudioMimeType(uploadFilename, audioField.type);
+    mimeType = detected === 'audio/mp3' ? 'audio/mpeg' : detected;
+  } else {
+    try {
+      rawPayload = await request.json();
+    } catch {
+      return jsonResponse({ error: 'Ungültiger JSON-Body.' }, 400, request, env);
+    }
+    stemKey = validateStemKey(rawPayload?.stemKey);
+    if (!stemKey) {
+      return jsonResponse({ error: 'Ungültiger R2-Stem-Pfad für Audio-Analyse.' }, 400, request, env);
+    }
+    const obj = await env.STEMS_BUCKET.get(stemKey);
+    if (!obj) {
+      return jsonResponse({ error: 'Audio-Spur nicht im R2-Bucket gefunden.' }, 404, request, env);
+    }
+    if (typeof obj.size === 'number' && obj.size > MAX_AI_AUDIO_BYTES) {
+      return jsonResponse({ error: 'Die ausgewählte Spur ist größer als 14 MB (bitte Backing-Mix oder MP3 wählen).' }, 413, request, env);
+    }
+    audioBytes = await obj.arrayBuffer();
+    if (audioBytes.byteLength > MAX_AI_AUDIO_BYTES) {
+      return jsonResponse({ error: 'Die ausgewählte Spur ist größer als 14 MB (bitte Backing-Mix oder MP3 wählen).' }, 413, request, env);
+    }
+    uploadFilename = sanitizeFilename(stemKey.split('/').pop() || 'stem.mp3');
+    const detected = inferAudioMimeType(stemKey, obj.httpMetadata?.contentType);
+    mimeType = detected === 'audio/mp3' ? 'audio/mpeg' : detected;
+  }
+
+  const rawItems = Array.isArray(rawPayload?.items) ? rawPayload.items : [];
+  const normalizedItems = [];
+  for (let i = 0; i < rawItems.length && normalizedItems.length < MAX_AI_CHORD_ITEMS; i += 1) {
+    const it = rawItems[i];
+    const chord = String(it?.chord ?? '').trim().slice(0, 24);
+    if (!chord) continue;
+    normalizedItems.push({
+      index: normalizedItems.length,
+      chord,
+      lyric: String(it?.lyric ?? '').trim().slice(0, 160),
+      section: String(it?.section ?? '').trim().slice(0, 48),
+      col: Number.isFinite(Number(it?.col)) ? Math.max(0, Math.trunc(Number(it.col))) : 0,
+      nextCol: Number.isFinite(Number(it?.nextCol)) ? Math.max(0, Math.trunc(Number(it.nextCol))) : 0
+    });
+  }
+  if (!normalizedItems.length) {
+    return jsonResponse({ error: 'Keine Akkorde aus dem Sheet zum Synchronisieren übergeben.' }, 400, request, env);
+  }
+
+  const effort = rawPayload?.effort === 'medium' ? 'medium' : 'low';
+  const duration = Number(rawPayload?.duration);
+  const hasDuration = Number.isFinite(duration) && duration > 0;
+
+  let uploadedFileId = null;
+  try {
+    const uploadForm = new FormData();
+    uploadForm.append('purpose', 'user_data');
+    uploadForm.append('file', new Blob([audioBytes], { type: mimeType }), uploadFilename);
+
+    const fileRes = await fetch(OPENAI_FILES_URL, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}` },
+      body: uploadForm
+    });
+    const fileJson = await fileRes.json().catch(() => null);
+    if (!fileRes.ok || !fileJson?.id) {
+      const msg = fileJson?.error?.message || `OpenAI File-Upload fehlgeschlagen (HTTP ${fileRes.status})`;
+      console.log(JSON.stringify({ event: 'openai_file_upload_error', status: fileRes.status, msg }));
+      return jsonResponse({ error: msg }, fileRes.status >= 400 && fileRes.status < 500 ? fileRes.status : 502, request, env);
+    }
+    uploadedFileId = fileJson.id;
+
+    const numberedChords = normalizedItems
+      .map((item) => {
+        const sec = item.section ? `[${item.section}] ` : '';
+        const lyr = item.lyric ? ` | "${item.lyric.slice(0, 64)}"` : '';
+        return `${item.index}: ${sec}${item.chord}${lyr}`;
+      })
+      .join('\n');
+
+    const prompt = [
+      'You are a sheet-guided chord alignment assistant for a live band rehearsal player.',
+      `Listen carefully to this music recording${hasDuration ? ` (total duration ~${duration.toFixed(1)}s)` : ''}.`,
+      'Below is the ordered list of expected chord changes from the band\'s chord sheet (with optional section and lyric context).',
+      'For each numbered index, find the exact timestamp in decimal seconds (timeSeconds, e.g. 24.3) when that chord change is played in the audio.',
+      'Rules:',
+      '1. Follow strict chronological order from start to finish of the recording.',
+      '2. Do NOT skip repeated chords/sections: return an entry for every numbered index.',
+      '3. Do NOT invent extra chords outside this list.',
+      '4. Only if a numbered chord is genuinely never played anywhere in the recording, set timeSeconds to -1.',
+      '',
+      'Chord sheet entries:',
+      numberedChords
+    ].join('\n');
+
+    const respBody = {
+      model: OPENAI_CHORD_MODEL,
+      reasoning: { effort },
+      input: [
+        {
+          role: 'user',
+          content: [
+            { type: 'input_audio', file_id: uploadedFileId },
+            { type: 'input_text', text: prompt }
+          ]
+        }
+      ],
+      text: {
+        format: {
+          type: 'json_schema',
+          name: 'sheet_chord_alignment',
+          strict: true,
+          schema: {
+            type: 'object',
+            properties: {
+              chords: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    index: { type: 'integer' },
+                    timeSeconds: { type: 'number' }
+                  },
+                  required: ['index', 'timeSeconds'],
+                  additionalProperties: false
+                }
+              }
+            },
+            required: ['chords'],
+            additionalProperties: false
+          }
+        }
+      }
+    };
+
+    const aiRes = await fetch(OPENAI_RESPONSES_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${env.OPENAI_API_KEY}`
+      },
+      body: JSON.stringify(respBody)
+    });
+
+    const aiJson = await aiRes.json().catch(() => null);
+    if (!aiRes.ok) {
+      const msg = aiJson?.error?.message || `OpenAI API Fehler (HTTP ${aiRes.status})`;
+      console.log(JSON.stringify({ event: 'openai_align_chords_error', status: aiRes.status, stemKey, msg }));
+      return jsonResponse({ error: msg }, aiRes.status >= 400 && aiRes.status < 500 ? aiRes.status : 502, request, env);
+    }
+
+    const outputText = extractOpenAiResponseText(aiJson);
+    let parsed;
+    try {
+      parsed = JSON.parse(outputText);
+    } catch {
+      console.log(JSON.stringify({ event: 'openai_align_chords_parse_error', stemKey }));
+      return jsonResponse({ error: 'OpenAI-Antwort konnte nicht als JSON geparst werden.' }, 502, request, env);
+    }
+
+    const aligned = normalizeAlignedChordTimestamps(
+      parsed?.chords,
+      normalizedItems,
+      hasDuration ? duration : Infinity
+    );
+    const usage = estimateAstraCostUsd(aiJson?.usage);
+
+    console.log(JSON.stringify({
+      event: 'openai_align_chords_ok',
+      model: OPENAI_CHORD_MODEL,
+      effort,
+      source: stemKey || 'backing-mix',
+      inputChords: normalizedItems.length,
+      matchedChords: aligned.length,
+      estimatedCostUsd: usage.estimatedCostUsd
+    }));
+
+    return jsonResponse(
+      {
+        model: OPENAI_CHORD_MODEL,
+        effort,
+        chords: aligned,
+        matchedCount: aligned.length,
+        totalInput: normalizedItems.length,
+        usage
+      },
+      200,
+      request,
+      env
+    );
+  } catch (err) {
+    console.log(JSON.stringify({ event: 'openai_align_chords_fetch_error', message: err?.message || 'network' }));
+    return jsonResponse({ error: 'Verbindung zur OpenAI API fehlgeschlagen.' }, 502, request, env);
+  } finally {
+    if (uploadedFileId) {
+      await fetch(`${OPENAI_FILES_URL}/${uploadedFileId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${env.OPENAI_API_KEY}` }
+      }).catch(() => {});
+    }
+  }
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === 'OPTIONS') {
@@ -644,6 +977,10 @@ export default {
 
     if (request.method === 'POST' && path === '/ai/align-lyrics') {
       return handleAlignLyricsWithGemini(request, env);
+    }
+
+    if (request.method === 'POST' && path === '/ai/align-chords-openai') {
+      return handleAlignChordsWithOpenAi(request, env);
     }
 
     if (request.method === 'POST' && path === '/folder') {

@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#0b0e14">
   <title>MultiTracker – Web Audio Stem Player</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e14'/%3E%3Crect x='12' y='18' width='8' height='28' rx='3' fill='%2338bdf8'/%3E%3Crect x='28' y='10' width='8' height='44' rx='3' fill='%2322c55e'/%3E%3Crect x='44' y='24' width='8' height='22' rx='3' fill='%23f59e0b'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./css/styles.css?v=20261215f">
-  <script type="module" src="./js/app.js?v=20261215f"></script>
+  <link rel="stylesheet" href="./css/styles.css?v=20261220a">
+  <script type="module" src="./js/app.js?v=20261220a"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -905,6 +905,32 @@
               </div>
               <p id="ai-lyrics-help" class="field-help">
                 Analysiert die ausgewählte Gesangsspur direkt per Cloudflare Worker + Gemini und synchronisiert die Zeilen aus dem Editor lokal zum Testen.
+              </p>
+            </div>
+
+            <div id="ai-chords-section" class="chord-editor-section ai-chords-section" hidden>
+              <div class="ai-lyrics-header">
+                <span class="field-label">✨ AI Akkord-Sync (OpenAI GPT-6.3 Astra)</span>
+                <span id="ai-chords-status-badge" class="ai-status-badge" hidden>Fertig</span>
+              </div>
+              <div class="chord-editor-row">
+                <select id="ai-chords-source-select" class="select-input ai-vocal-select" aria-label="Audio-Quelle für AI Akkord-Sync"></select>
+                <select id="ai-chords-effort-select" class="select-input ai-effort-select" aria-label="Reasoning-Genauigkeit">
+                  <option value="low" selected>Sparsam (Low)</option>
+                  <option value="medium">Genauer (Medium)</option>
+                </select>
+              </div>
+              <div class="chord-editor-row">
+                <button type="button" id="btn-ai-align-chords" class="btn btn-primary btn-sm">✨ Sheet-Akkorde mit Astra timen</button>
+              </div>
+              <div id="ai-chords-shift-controls" class="chord-editor-row" hidden>
+                <span class="field-help ai-offset-label">Alle Akkorde:</span>
+                <button type="button" id="btn-ai-chords-shift-minus" class="btn btn-sm btn-ghost" title="Alle Akkorde 0,2 s früher">−0.2s</button>
+                <button type="button" id="btn-ai-chords-shift-plus" class="btn btn-sm btn-ghost" title="Alle Akkorde 0,2 s später">+0.2s</button>
+                <span id="ai-chords-cost-note" class="mono ai-cost-note"></span>
+              </div>
+              <p class="field-help">
+                Ordnet ausschließlich die Akkorde aus deinem eingefügten Sheet zeitlich der Musik zu – lokal zum Prüfen &amp; Feinschliff vor „Für Band speichern“.
               </p>
             </div>
 

@@ -1436,6 +1436,22 @@ body {
   background: linear-gradient(135deg, rgba(168, 85, 247, 0.08), rgba(56, 189, 248, 0.05) 60%, #0d121a);
 }
 
+.ai-chords-section {
+  border-color: rgba(16, 185, 129, 0.42);
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.08), rgba(56, 189, 248, 0.05) 60%, #0d121a);
+}
+
+.ai-effort-select {
+  flex: 0 0 auto;
+  min-width: 126px;
+}
+
+.ai-cost-note {
+  font-size: 0.72rem;
+  color: #a7f3d0;
+  margin-inline-start: auto;
+}
+
 .ai-lyrics-header {
   display: flex;
   align-items: center;

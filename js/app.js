@@ -25,7 +25,11 @@ import {
   getVersionOptionsForSong,
   resolvePresetSnapshotForLoadedSong
 } from './playlist.js?v=20261211f';
-import { RecorderEngine, measureMp3RoundtripDelayMs } from './recorder-engine.js?v=20261211f';
+import {
+  RecorderEngine,
+  measureMp3RoundtripDelayMs,
+  renderBackingDownmixMp3Blob
+} from './recorder-engine.js?v=20261220a';
 import { loadLocalPrivatePresets, loadMix, saveLocalPrivatePresets, saveMix } from './storage.js?v=20261211f';
 import { UIController, formatTime } from './ui.js?v=20261215f';
 import { WaveformView } from './waveform.js?v=20261205a';
@@ -1306,6 +1310,7 @@ engine.addEventListener('tracksloaded', (e) => {
   closeChordEditor();
   closeRecorderPanel({ keepClips: false });
   if (currentAuth.isAdmin && engine.songId) {
+    aiChordsLastSummary = '';
     const savedAi = loadSavedAiLyrics(engine.songId);
     if (savedAi?.lines?.length) {
       engine.setAiLyrics(savedAi.lines, savedAi.offset);
@@ -1529,6 +1534,16 @@ const btnAiAlignLyrics = document.getElementById('btn-ai-align-lyrics');
 const aiLyricsStatusBadge = document.getElementById('ai-lyrics-status-badge');
 const aiLyricsControls = document.getElementById('ai-lyrics-controls');
 const aiOffsetReadout = document.getElementById('ai-offset-readout');
+const aiChordsSection = document.getElementById('ai-chords-section');
+const aiChordsSourceSelect = document.getElementById('ai-chords-source-select');
+const aiChordsEffortSelect = document.getElementById('ai-chords-effort-select');
+const btnAiAlignChords = document.getElementById('btn-ai-align-chords');
+const aiChordsStatusBadge = document.getElementById('ai-chords-status-badge');
+const aiChordsShiftControls = document.getElementById('ai-chords-shift-controls');
+const btnAiChordsShiftMinus = document.getElementById('btn-ai-chords-shift-minus');
+const btnAiChordsShiftPlus = document.getElementById('btn-ai-chords-shift-plus');
+const aiChordsCostNote = document.getElementById('ai-chords-cost-note');
+let aiChordsLastSummary = '';
 const chordSeqInput = document.getElementById('chord-seq-input');
 const chordSheetSummary = document.getElementById('chord-sheet-summary');
 const chkTapSyncOverwrite = document.getElementById('chk-tap-sync-overwrite');
@@ -1674,6 +1689,50 @@ function syncAiLyricsUi() {
   aiLyricsControls.hidden = !hasAi;
   const off = Number(engine.aiLyricsOffset) || 0;
   aiOffsetReadout.textContent = `${off > 0 ? '+' : off < 0 ? '−' : ''}${Math.abs(off).toFixed(1)}s`;
+  syncAiChordsUi();
+}
+
+function syncAiChordsUi() {
+  if (!aiChordsSection) return;
+  const workerBase = getR2UploadWorkerUrl();
+  const visible = Boolean(currentAuth.isAdmin && workerBase && engine.tracks.length > 0);
+  aiChordsSection.hidden = !visible;
+  if (!visible) return;
+
+  if (aiChordsSourceSelect) {
+    const prevVal = aiChordsSourceSelect.value;
+    aiChordsSourceSelect.innerHTML = '';
+
+    const mixOpt = document.createElement('option');
+    mixOpt.value = '__mix__';
+    mixOpt.textContent = 'Backing-Mix (ohne Click) – empfohlen';
+    aiChordsSourceSelect.appendChild(mixOpt);
+
+    const r2Tracks = (engine.tracks || []).filter((t) => Boolean(t.r2Key));
+    for (const track of r2Tracks) {
+      const opt = document.createElement('option');
+      opt.value = track.r2Key;
+      opt.textContent = `Nur Spur: ${track.name}`;
+      aiChordsSourceSelect.appendChild(opt);
+    }
+
+    if (prevVal && (prevVal === '__mix__' || r2Tracks.some((t) => t.r2Key === prevVal))) {
+      aiChordsSourceSelect.value = prevVal;
+    } else {
+      aiChordsSourceSelect.value = '__mix__';
+    }
+  }
+
+  const hasChords = Array.isArray(engine.chords) && engine.chords.length > 0;
+  if (aiChordsStatusBadge) {
+    aiChordsStatusBadge.hidden = !aiChordsLastSummary;
+  }
+  if (aiChordsShiftControls) {
+    aiChordsShiftControls.hidden = !hasChords;
+  }
+  if (aiChordsCostNote) {
+    aiChordsCostNote.textContent = aiChordsLastSummary;
+  }
 }
 
 function renderTapSyncLyric(item) {
@@ -2305,6 +2364,129 @@ document.getElementById('btn-ai-lyrics-clear').addEventListener('click', () => {
   syncAiLyricsUi();
   ui.showToast('AI-Timing entfernt – wieder Akkord-Timing aktiv');
 });
+
+btnAiAlignChords?.addEventListener('click', async () => {
+  if (!currentAuth.isAdmin || !engine.tracks.length) return;
+  chordEditorError.hidden = true;
+  refreshParsedSheet({ keepCursor: true });
+  if (!parsedSheet.items.length) {
+    chordEditorError.textContent =
+      'Bitte zuerst oben ein Chord-/Lyrics-Sheet oder eine Akkordfolge einfügen (z. B. Am | F | C | G).';
+    chordEditorError.hidden = false;
+    chordSeqInput.focus();
+    return;
+  }
+
+  const workerBase = getR2UploadWorkerUrl();
+  if (!workerBase) {
+    chordEditorError.textContent = 'Kein Cloudflare Worker konfiguriert.';
+    chordEditorError.hidden = false;
+    return;
+  }
+
+  const sourceVal = aiChordsSourceSelect?.value || '__mix__';
+  const effort = aiChordsEffortSelect?.value === 'medium' ? 'medium' : 'low';
+  const items = parsedSheet.items.slice(0, 300).map((it, idx) => ({
+    index: idx,
+    chord: it.chord,
+    lyric: it.lyric || '',
+    section: it.section || '',
+    col: Number(it.col) || 0,
+    nextCol: Number(it.nextCol) || 0
+  }));
+
+  btnAiAlignChords.disabled = true;
+  try {
+    const idToken = await auth.currentUser?.getIdToken();
+    if (!idToken) {
+      throw new Error('Bitte erneut anmelden.');
+    }
+
+    let res;
+    if (sourceVal === '__mix__') {
+      btnAiAlignChords.textContent = 'Erzeuge Mix…';
+      await new Promise((r) => window.setTimeout(r, 20));
+      const mixBlob = renderBackingDownmixMp3Blob(engine.tracks, engine.duration, {
+        targetSampleRate: 22050,
+        kbps: 64
+      });
+      const form = new FormData();
+      form.append('audio', mixBlob, 'backing_mix.mp3');
+      form.append(
+        'payload',
+        JSON.stringify({ items, duration: engine.duration, effort })
+      );
+      btnAiAlignChords.textContent = 'Astra analysiert…';
+      res = await fetch(`${workerBase}/ai/align-chords-openai`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${idToken}` },
+        body: form
+      });
+    } else {
+      btnAiAlignChords.textContent = 'Astra analysiert…';
+      res = await fetch(`${workerBase}/ai/align-chords-openai`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`
+        },
+        body: JSON.stringify({
+          stemKey: sourceVal,
+          items,
+          duration: engine.duration,
+          effort
+        })
+      });
+    }
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data?.error || `Worker-Fehler (HTTP ${res.status}).`);
+    }
+
+    const aligned = Array.isArray(data?.chords) ? data.chords : [];
+    if (!aligned.length) {
+      throw new Error('GPT-6.3 Astra konnte keine Akkord-Einsätze zuordnen.');
+    }
+
+    engine.setChords(aligned);
+    ui.setChordsVisible(true);
+    renderChordEditorList();
+
+    const usage = data?.usage || {};
+    const costUsd = Number(usage.estimatedCostUsd) || 0;
+    const costText = costUsd > 0 ? `~$${costUsd.toFixed(3)}` : '';
+    const inK = usage.inputTokens ? `${(usage.inputTokens / 1000).toFixed(1)}k` : '';
+    const outK = usage.outputTokens ? `${(usage.outputTokens / 1000).toFixed(1)}k` : '';
+    const tokDetail = inK || outK ? ` (${inK}→${outK})` : '';
+    aiChordsLastSummary = `${data.matchedCount}/${data.totalInput}${costText ? ` · ${costText}` : ''}${tokDetail}`;
+    syncAiChordsUi();
+    ui.showToast(
+      `Astra fertig: ${data.matchedCount}/${data.totalInput} Akkorde getimt${costText ? ` (${costText})` : ''} – jetzt prüfen & ggf. „Für Band speichern“`
+    );
+  } catch (err) {
+    chordEditorError.textContent = err.message || 'AI Akkord-Sync fehlgeschlagen.';
+    chordEditorError.hidden = false;
+  } finally {
+    btnAiAlignChords.disabled = false;
+    btnAiAlignChords.textContent = '✨ Sheet-Akkorde mit Astra timen';
+  }
+});
+
+function shiftAllChords(deltaSec) {
+  if (!currentAuth.isAdmin || !engine.chords.length) return;
+  const maxDur = Number.isFinite(engine.duration) && engine.duration > 0 ? engine.duration : Infinity;
+  const shifted = engine.chords.map((c) => ({
+    ...c,
+    time: Math.round(Math.max(0, Math.min(maxDur, (Number(c.time) || 0) + deltaSec)) * 100) / 100
+  }));
+  engine.setChords(shifted);
+  renderChordEditorList();
+  ui.showToast(`Alle Akkorde um ${deltaSec > 0 ? '+' : '−'}${Math.abs(deltaSec).toFixed(1)} s verschoben`);
+}
+
+btnAiChordsShiftMinus?.addEventListener('click', () => shiftAllChords(-0.2));
+btnAiChordsShiftPlus?.addEventListener('click', () => shiftAllChords(0.2));
 
 document.getElementById('btn-tap-sync-start').addEventListener('click', () => {
   chordEditorError.hidden = true;

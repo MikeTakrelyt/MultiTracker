@@ -397,6 +397,72 @@ export function encodePcmToMp3Blob(channelData, sampleRate, options = {}) {
 }
 
 /**
+ * Downmixes all non-click AudioEngine tracks into a compact mono MP3 Blob (default 22.05 kHz @ 64 kbps)
+ * suitable for fast AI harmony/chord analysis uploads.
+ * @param {Array<{ isClick?: boolean, offsetMs?: number, buffer: AudioBuffer | { sampleRate: number, length: number, numberOfChannels: number, getChannelData: (ch: number) => Float32Array } }>} tracks
+ * @param {number} duration
+ * @param {{ targetSampleRate?: number, kbps?: number }} [options]
+ * @returns {Blob}
+ */
+export function renderBackingDownmixMp3Blob(
+  tracks,
+  duration = 0,
+  { targetSampleRate = 22050, kbps = 64 } = {}
+) {
+  const valid = (Array.isArray(tracks) ? tracks : []).filter(
+    (t) => t && t.buffer && t.buffer.length > 0 && typeof t.buffer.getChannelData === 'function'
+  );
+  const nonClick = valid.filter((t) => !t.isClick);
+  const usable = nonClick.length ? nonClick : valid;
+  if (!usable.length) {
+    throw new Error('Keine Audio-Spuren für den Backing-Mix vorhanden.');
+  }
+
+  const maxTrackDur = usable.reduce((max, t) => {
+    const sr = Number(t.buffer.sampleRate) || 48000;
+    return Math.max(max, t.buffer.length / sr);
+  }, 0);
+  const dur = Math.max(0.5, Number(duration) || maxTrackDur || 1);
+  const outSr = Math.max(8000, Math.round(Number(targetSampleRate) || 22050));
+  const outLen = Math.max(1, Math.ceil(dur * outSr));
+  const mono = new Float32Array(outLen);
+
+  for (const track of usable) {
+    const buf = track.buffer;
+    const srcSr = Number(buf.sampleRate) || outSr;
+    const srcLen = buf.length;
+    const chCount = Math.max(1, buf.numberOfChannels || 1);
+    const ch0 = buf.getChannelData(0);
+    const ch1 = chCount > 1 ? buf.getChannelData(1) : null;
+    const offsetSec = (Number(track.offsetMs) || 0) / 1000;
+
+    for (let i = 0; i < outLen; i += 1) {
+      const srcPos = (i / outSr - offsetSec) * srcSr;
+      if (srcPos < 0 || srcPos >= srcLen - 1) continue;
+      const idx = Math.floor(srcPos);
+      const frac = srcPos - idx;
+      const s0 = ch1 ? 0.5 * (ch0[idx] + ch1[idx]) : ch0[idx];
+      const s1 = ch1 ? 0.5 * (ch0[idx + 1] + ch1[idx + 1]) : ch0[idx + 1];
+      mono[i] += s0 + (s1 - s0) * frac;
+    }
+  }
+
+  let peak = 0;
+  for (let i = 0; i < outLen; i += 1) {
+    const a = Math.abs(mono[i]);
+    if (a > peak) peak = a;
+  }
+  if (peak > 0.0001) {
+    const scale = 0.9 / peak;
+    for (let i = 0; i < outLen; i += 1) {
+      mono[i] *= scale;
+    }
+  }
+
+  return encodePcmToMp3Blob([mono], outSr, { kbps });
+}
+
+/**
  * Measures the roundtrip encode+decode filterbank delay (in ms) introduced by LAME MP3
  * encoding + browser decodeAudioData without a Xing/LAME trim header.
  * Returns a positive integer ms (0..120) or 0 if unavailable.
