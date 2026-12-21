@@ -10,14 +10,16 @@ import { AuthService } from './auth.js?v=20261211f';
 import {
   aiLyricsToChordEntries,
   attachSheetLyricsToChords,
+  buildChordAlignmentPlan,
   buildUgSearchUrl,
   cleanChordSheet,
+  computeRapidChordThresholdSec,
   extractLyricLinesFromSheet,
   getSongPrompterFlags,
   isNoChord,
   parseChordSheet,
   transposeChordSheet
-} from './chords.js?v=20261215f';
+} from './chords.js?v=20261221a';
 import { ADMIN_EMAIL, COLLECTIONS, R2_UPLOAD_WORKER_URL, auth, getR2UploadWorkerUrl, setR2UploadWorkerUrl } from './firebase-config.js?v=20261211f';
 import { LibraryService } from './library.js?v=20261215f';
 import {
@@ -29,7 +31,7 @@ import {
   RecorderEngine,
   measureMp3RoundtripDelayMs,
   renderBackingDownmixMp3Blob
-} from './recorder-engine.js?v=20261220a';
+} from './recorder-engine.js?v=20261221a';
 import { loadLocalPrivatePresets, loadMix, saveLocalPrivatePresets, saveMix } from './storage.js?v=20261211f';
 import { UIController, formatTime } from './ui.js?v=20261215f';
 import { WaveformView } from './waveform.js?v=20261205a';
@@ -1537,6 +1539,7 @@ const aiOffsetReadout = document.getElementById('ai-offset-readout');
 const aiChordsSection = document.getElementById('ai-chords-section');
 const aiChordsSourceSelect = document.getElementById('ai-chords-source-select');
 const aiChordsEffortSelect = document.getElementById('ai-chords-effort-select');
+const aiChordsAnchorInfo = document.getElementById('ai-chords-anchor-info');
 const btnAiAlignChords = document.getElementById('btn-ai-align-chords');
 const aiChordsStatusBadge = document.getElementById('ai-chords-status-badge');
 const aiChordsShiftControls = document.getElementById('ai-chords-shift-controls');
@@ -1703,23 +1706,74 @@ function syncAiChordsUi() {
     const prevVal = aiChordsSourceSelect.value;
     aiChordsSourceSelect.innerHTML = '';
 
+    const harmonicOpt = document.createElement('option');
+    harmonicOpt.value = '__harmonic_mix__';
+    harmonicOpt.textContent = 'Harmonie-Mix (Drums leiser, 44 kHz – Empfohlen)';
+    aiChordsSourceSelect.appendChild(harmonicOpt);
+
     const mixOpt = document.createElement('option');
     mixOpt.value = '__mix__';
-    mixOpt.textContent = 'Backing-Mix (ohne Click) – empfohlen';
+    mixOpt.textContent = 'Backing-Mix (alle Spuren gleich, ohne Click)';
     aiChordsSourceSelect.appendChild(mixOpt);
 
-    const r2Tracks = (engine.tracks || []).filter((t) => Boolean(t.r2Key));
-    for (const track of r2Tracks) {
+    const validValues = new Set(['__harmonic_mix__', '__mix__']);
+    for (const track of engine.tracks || []) {
+      const val = track.buffer ? `track:${track.id}` : track.r2Key || '';
+      if (!val || validValues.has(val)) continue;
+      validValues.add(val);
       const opt = document.createElement('option');
-      opt.value = track.r2Key;
+      opt.value = val;
       opt.textContent = `Nur Spur: ${track.name}`;
       aiChordsSourceSelect.appendChild(opt);
     }
 
-    if (prevVal && (prevVal === '__mix__' || r2Tracks.some((t) => t.r2Key === prevVal))) {
+    if (prevVal && validValues.has(prevVal)) {
       aiChordsSourceSelect.value = prevVal;
     } else {
-      aiChordsSourceSelect.value = '__mix__';
+      aiChordsSourceSelect.value = '__harmonic_mix__';
+    }
+  }
+
+  if (aiChordsAnchorInfo) {
+    const plan = buildChordAlignmentPlan(parsedSheet.items, {
+      duration: engine.duration,
+      bpm: engine.bpm,
+      aiLyrics: engine.aiLyrics,
+      markers: engine.markers
+    });
+    const parts = [];
+    const { matchedLyricLines, totalLyricLines, matchedMarkers, totalMarkers, hasBpm, bpm, segmentCount } = plan.stats;
+    if (matchedLyricLines > 0) {
+      parts.push(`✓ AI-Lyrics (${matchedLyricLines}/${totalLyricLines} Zeilen)`);
+    }
+    if (hasBpm && bpm) {
+      parts.push(`✓ ${Math.round(bpm * 10) / 10} BPM`);
+    }
+    if (matchedMarkers > 0) {
+      parts.push(`✓ ${matchedMarkers}/${totalMarkers} Marker`);
+    }
+
+    aiChordsAnchorInfo.classList.remove('is-segmented', 'is-warning');
+    if (!parsedSheet.items.length) {
+      aiChordsAnchorInfo.textContent =
+        parts.length
+          ? `Bereite Anker: ${parts.join(' · ')} – füge oben ein Sheet ein.`
+          : 'Tipp: Erst „AI Lyrics timen“ oder Marker/BPM setzen aktiviert das präzisere Segment-Alignment.';
+      aiChordsAnchorInfo.hidden = false;
+    } else if (plan.mode === 'segmented') {
+      aiChordsAnchorInfo.textContent = `Anker: ${parts.join(' · ')} → Segment-Modus (${segmentCount} Abschnitte)`;
+      aiChordsAnchorInfo.classList.add('is-segmented');
+      aiChordsAnchorInfo.hidden = false;
+    } else {
+      const prefix = parts.length ? `Anker: ${parts.join(' · ')} · ` : 'Anker: ';
+      aiChordsAnchorInfo.textContent =
+        matchedLyricLines === 0 && matchedMarkers === 0
+          ? `${prefix}⚠ Keine AI-Lyrics/Marker → Gesamt-Mix (Tipp: erst „AI Lyrics timen“ für Segment-Präzision)`
+          : `${prefix}Gesamt-Mix (${plan.stats.totalItems} Akkorde)`;
+      if (matchedLyricLines === 0 && matchedMarkers === 0) {
+        aiChordsAnchorInfo.classList.add('is-warning');
+      }
+      aiChordsAnchorInfo.hidden = false;
     }
   }
 
@@ -1839,6 +1893,7 @@ function refreshParsedSheet({ keepCursor = false } = {}) {
     tapSyncCursor = 0;
   }
   syncTapSyncUi();
+  syncAiChordsUi();
 }
 
 function syncTapSyncUi() {
@@ -1877,6 +1932,7 @@ function stopTapSync() {
   tapSyncActive = false;
   tapSyncPendingOverwrite = false;
   syncTapSyncUi();
+  syncAiChordsUi();
 }
 
 function renderChordEditorList() {
@@ -1890,9 +1946,15 @@ function renderChordEditorList() {
     return;
   }
 
-  for (const item of engine.chords) {
+  const minGapSec = computeRapidChordThresholdSec(engine.bpm);
+  for (let i = 0; i < engine.chords.length; i += 1) {
+    const item = engine.chords[i];
+    const gapSec = i > 0 ? Number(item.time) - Number(engine.chords[i - 1].time) : Infinity;
+    const isRapid = i > 0 && gapSec < minGapSec;
+
     const row = document.createElement('div');
     row.className = 'chord-editor-item';
+    if (isRapid) row.classList.add('is-rapid');
 
     const left = document.createElement('div');
     left.className = 'chord-editor-item-left';
@@ -1921,6 +1983,13 @@ function renderChordEditorList() {
     });
 
     left.append(btnTime, input);
+    if (isRapid) {
+      const warnBadge = document.createElement('span');
+      warnBadge.className = 'chord-rapid-badge';
+      warnBadge.textContent = '⚠ schnell';
+      warnBadge.title = `Wechsel nach nur ${gapSec.toFixed(2)} s (Schwelle: ${minGapSec.toFixed(2)} s) – bitte prüfen`;
+      left.appendChild(warnBadge);
+    }
 
     const actions = document.createElement('div');
     actions.className = 'chord-editor-row';
@@ -2048,6 +2117,7 @@ function undoLastTapSyncChord() {
   }
   renderChordEditorList();
   syncTapSyncUi();
+  syncAiChordsUi();
 }
 
 chordSeqInput.addEventListener('input', () => {
@@ -2384,16 +2454,50 @@ btnAiAlignChords?.addEventListener('click', async () => {
     return;
   }
 
-  const sourceVal = aiChordsSourceSelect?.value || '__mix__';
-  const effort = aiChordsEffortSelect?.value === 'medium' ? 'medium' : 'low';
-  const items = parsedSheet.items.slice(0, 300).map((it, idx) => ({
-    index: idx,
-    chord: it.chord,
-    lyric: it.lyric || '',
-    section: it.section || '',
-    col: Number(it.col) || 0,
-    nextCol: Number(it.nextCol) || 0
-  }));
+  const sourceVal = aiChordsSourceSelect?.value || '__harmonic_mix__';
+  const effort = aiChordsEffortSelect?.value === 'low' ? 'low' : 'medium';
+  const plan = buildChordAlignmentPlan(parsedSheet.items, {
+    duration: engine.duration,
+    bpm: engine.bpm,
+    aiLyrics: engine.aiLyrics,
+    markers: engine.markers
+  });
+  const markersPayload = (Array.isArray(engine.markers) ? engine.markers : [])
+    .filter((m) => m && Number.isFinite(Number(m.time)) && String(m.label || '').trim())
+    .slice(0, 40)
+    .map((m) => ({ time: Number(m.time), label: String(m.label).trim().slice(0, 48) }));
+
+  // Resolve source tracks for browser-side slicing / harmonic downmix.
+  let sourceTracks = null;
+  let harmonicFocus = false;
+  let fallbackR2Key = '';
+  if (sourceVal === '__harmonic_mix__') {
+    sourceTracks = engine.tracks;
+    harmonicFocus = true;
+  } else if (sourceVal === '__mix__') {
+    sourceTracks = engine.tracks;
+    harmonicFocus = false;
+  } else if (sourceVal.startsWith('track:')) {
+    const id = sourceVal.slice('track:'.length);
+    const track = engine.tracks.find((t) => String(t.id) === id);
+    if (track?.buffer) {
+      sourceTracks = [track];
+      harmonicFocus = false;
+    } else if (track?.r2Key) {
+      fallbackR2Key = track.r2Key;
+    }
+  } else {
+    const track = engine.tracks.find((t) => t.r2Key === sourceVal);
+    if (track?.buffer) {
+      sourceTracks = [track];
+      harmonicFocus = false;
+    } else {
+      fallbackR2Key = sourceVal;
+    }
+  }
+
+  const totalSegments = sourceTracks ? plan.segments.length : 1;
+  const maxDur = Number.isFinite(engine.duration) && engine.duration > 0 ? engine.duration : Infinity;
 
   btnAiAlignChords.disabled = true;
   try {
@@ -2402,67 +2506,181 @@ btnAiAlignChords?.addEventListener('click', async () => {
       throw new Error('Bitte erneut anmelden.');
     }
 
-    let res;
-    if (sourceVal === '__mix__') {
-      btnAiAlignChords.textContent = 'Erzeuge Mix…';
-      await new Promise((r) => window.setTimeout(r, 20));
-      const mixBlob = renderBackingDownmixMp3Blob(engine.tracks, engine.duration, {
-        targetSampleRate: 22050,
-        kbps: 64
-      });
-      const form = new FormData();
-      form.append('audio', mixBlob, 'backing_mix.mp3');
-      form.append(
-        'payload',
-        JSON.stringify({ items, duration: engine.duration, effort })
-      );
-      btnAiAlignChords.textContent = 'Astra analysiert…';
-      res = await fetch(`${workerBase}/ai/align-chords-openai`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${idToken}` },
-        body: form
-      });
-    } else {
-      btnAiAlignChords.textContent = 'Astra analysiert…';
-      res = await fetch(`${workerBase}/ai/align-chords-openai`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`
-        },
-        body: JSON.stringify({
-          stemKey: sourceVal,
-          items,
+    const totalUsage = {
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      outputTokens: 0,
+      reasoningTokens: 0,
+      estimatedCostUsd: 0
+    };
+    const allAligned = [];
+    let lastDetectedTime = null;
+
+    const segmentsToRun = sourceTracks
+      ? plan.segments
+      : [
+          {
+            segmentIndex: 0,
+            segmentCount: 1,
+            clipStart: 0,
+            clipEnd: Number.isFinite(maxDur) ? maxDur : 0,
+            items: plan.segments.flatMap((s) => s.items),
+            prevChord: '',
+            nextChord: ''
+          }
+        ];
+
+    for (let s = 0; s < segmentsToRun.length; s += 1) {
+      const seg = segmentsToRun[s];
+      const segItemsPayload = seg.items.map((it, localIdx) => ({
+        index: localIdx,
+        chord: it.chord,
+        lyric: it.lyric || '',
+        section: it.section || '',
+        col: Number(it.col) || 0,
+        nextCol: Number(it.nextCol) || 0,
+        inlineCue: it.inlineCue || '',
+        targetPhrase: it.targetPhrase || '',
+        windowStart: Number.isFinite(it.windowStart) ? it.windowStart : null,
+        windowEnd: Number.isFinite(it.windowEnd) ? it.windowEnd : null
+      }));
+
+      let res;
+      if (sourceTracks) {
+        const clipStart = seg.clipStart;
+        const clipEnd = seg.clipEnd > clipStart ? seg.clipEnd : engine.duration;
+        const clipDuration = Math.max(0.5, clipEnd - clipStart);
+        btnAiAlignChords.textContent =
+          totalSegments > 1 ? `Mix Abschnitt ${s + 1}/${totalSegments}…` : 'Erzeuge Mix…';
+        await new Promise((r) => window.setTimeout(r, 20));
+
+        // Use 44.1 kHz / 96 kbps for segments; fall back to 22.05 kHz / 64 kbps if a full-song clip would exceed ~10 MB.
+        const estBytes44 = (clipDuration * 96_000) / 8;
+        const useCompactFallback = totalSegments === 1 && estBytes44 > 10_000_000;
+        const mixBlob = renderBackingDownmixMp3Blob(sourceTracks, engine.duration, {
+          targetSampleRate: useCompactFallback ? 22050 : 44100,
+          kbps: useCompactFallback ? 64 : 96,
+          startSec: clipStart,
+          endSec: clipEnd,
+          harmonicFocus
+        });
+
+        const payload = {
+          items: segItemsPayload,
           duration: engine.duration,
+          clipStart,
+          clipDuration,
+          bpm: Number.isFinite(Number(engine.bpm)) && Number(engine.bpm) > 20 ? Number(engine.bpm) : null,
+          markers: markersPayload,
+          segmentIndex: seg.segmentIndex,
+          segmentCount: totalSegments,
+          prevChord: seg.prevChord || '',
+          nextChord: seg.nextChord || '',
+          prevChordTime: lastDetectedTime !== null && lastDetectedTime >= clipStart ? lastDetectedTime : null,
           effort
-        })
-      });
+        };
+
+        const form = new FormData();
+        form.append('audio', mixBlob, totalSegments > 1 ? `segment_${s + 1}.mp3` : 'backing_mix.mp3');
+        form.append('payload', JSON.stringify(payload));
+
+        btnAiAlignChords.textContent =
+          totalSegments > 1 ? `Astra: Abschnitt ${s + 1}/${totalSegments}…` : 'Astra analysiert…';
+        res = await fetch(`${workerBase}/ai/align-chords-openai`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${idToken}` },
+          body: form
+        });
+      } else {
+        btnAiAlignChords.textContent = 'Astra analysiert…';
+        res = await fetch(`${workerBase}/ai/align-chords-openai`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`
+          },
+          body: JSON.stringify({
+            stemKey: fallbackR2Key,
+            items: segItemsPayload,
+            duration: engine.duration,
+            bpm: Number.isFinite(Number(engine.bpm)) && Number(engine.bpm) > 20 ? Number(engine.bpm) : null,
+            markers: markersPayload,
+            effort
+          })
+        });
+      }
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const prefix = totalSegments > 1 ? `Abschnitt ${s + 1}/${totalSegments}: ` : '';
+        throw new Error(`${prefix}${data?.error || `Worker-Fehler (HTTP ${res.status}).`}`);
+      }
+
+      const segAligned = Array.isArray(data?.chords) ? data.chords : [];
+      for (const row of segAligned) {
+        const orig = seg.items[row.index];
+        if (!orig) continue;
+        allAligned.push({
+          ...row,
+          index: orig.index,
+          chord: orig.chord,
+          lyric: orig.lyric || '',
+          section: orig.section || '',
+          col: Number(orig.col) || 0,
+          nextCol: Number(orig.nextCol) || 0
+        });
+      }
+      if (segAligned.length) {
+        const segMax = segAligned[segAligned.length - 1].time;
+        if (Number.isFinite(segMax)) lastDetectedTime = segMax;
+      }
+
+      const u = data?.usage || {};
+      totalUsage.inputTokens += Number(u.inputTokens) || 0;
+      totalUsage.cachedInputTokens += Number(u.cachedInputTokens) || 0;
+      totalUsage.outputTokens += Number(u.outputTokens) || 0;
+      totalUsage.reasoningTokens += Number(u.reasoningTokens) || 0;
+      totalUsage.estimatedCostUsd += Number(u.estimatedCostUsd) || 0;
     }
 
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data?.error || `Worker-Fehler (HTTP ${res.status}).`);
-    }
-
-    const aligned = Array.isArray(data?.chords) ? data.chords : [];
-    if (!aligned.length) {
+    if (!allAligned.length) {
       throw new Error('GPT-6.3 Astra konnte keine Akkord-Einsätze zuordnen.');
     }
 
-    engine.setChords(aligned);
+    allAligned.sort((a, b) => a.index - b.index);
+    for (let i = 1; i < allAligned.length; i += 1) {
+      if (allAligned[i].time < allAligned[i - 1].time + 0.05) {
+        allAligned[i].time = Math.min(maxDur, Math.round((allAligned[i - 1].time + 0.05) * 100) / 100);
+      }
+    }
+
+    engine.setChords(allAligned);
     ui.setChordsVisible(true);
     renderChordEditorList();
 
-    const usage = data?.usage || {};
-    const costUsd = Number(usage.estimatedCostUsd) || 0;
+    const minGapSec = computeRapidChordThresholdSec(engine.bpm);
+    let rapidCount = 0;
+    for (let i = 1; i < allAligned.length; i += 1) {
+      if (allAligned[i].time - allAligned[i - 1].time < minGapSec) rapidCount += 1;
+    }
+
+    const totalInput = parsedSheet.items.length;
+    const costUsd = totalUsage.estimatedCostUsd;
     const costText = costUsd > 0 ? `~$${costUsd.toFixed(3)}` : '';
-    const inK = usage.inputTokens ? `${(usage.inputTokens / 1000).toFixed(1)}k` : '';
-    const outK = usage.outputTokens ? `${(usage.outputTokens / 1000).toFixed(1)}k` : '';
+    const segText = totalSegments > 1 ? ` · ${totalSegments} Abschnitte` : '';
+    const inK = totalUsage.inputTokens ? `${(totalUsage.inputTokens / 1000).toFixed(1)}k` : '';
+    const outK = totalUsage.outputTokens ? `${(totalUsage.outputTokens / 1000).toFixed(1)}k` : '';
     const tokDetail = inK || outK ? ` (${inK}→${outK})` : '';
-    aiChordsLastSummary = `${data.matchedCount}/${data.totalInput}${costText ? ` · ${costText}` : ''}${tokDetail}`;
+    const warnText = rapidCount > 0 ? ` · ⚠ ${rapidCount} schnell` : '';
+    aiChordsLastSummary = `${allAligned.length}/${totalInput}${segText}${costText ? ` · ${costText}` : ''}${tokDetail}${warnText}`;
     syncAiChordsUi();
+
+    const toastWarn =
+      rapidCount > 0
+        ? ` – ⚠ ${rapidCount} schnelle Wechsel markiert`
+        : ' – keine auffällig schnellen Wechsel';
     ui.showToast(
-      `Astra fertig: ${data.matchedCount}/${data.totalInput} Akkorde getimt${costText ? ` (${costText})` : ''} – jetzt prüfen & ggf. „Für Band speichern“`
+      `Astra fertig: ${allAligned.length}/${totalInput} Akkorde${totalSegments > 1 ? ` (${totalSegments} Abschnitte` : ''}${costText ? (totalSegments > 1 ? `, ${costText})` : ` (${costText})`) : totalSegments > 1 ? ')' : ''}${toastWarn}`
     );
   } catch (err) {
     chordEditorError.textContent = err.message || 'AI Akkord-Sync fehlgeschlagen.';
@@ -2521,6 +2739,7 @@ btnTapSyncPlay.addEventListener('click', () => {
     recordSongPlayIfDue();
   }
   syncTapSyncUi();
+  syncAiChordsUi();
 });
 
 document.getElementById('btn-chord-add-here').addEventListener('click', () => {

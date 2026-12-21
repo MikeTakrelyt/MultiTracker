@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#0b0e14">
   <title>MultiTracker – Web Audio Stem Player</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b0e14'/%3E%3Crect x='12' y='18' width='8' height='28' rx='3' fill='%2338bdf8'/%3E%3Crect x='28' y='10' width='8' height='44' rx='3' fill='%2322c55e'/%3E%3Crect x='44' y='24' width='8' height='22' rx='3' fill='%23f59e0b'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./css/styles.css?v=20261220a">
-  <script type="module" src="./js/app.js?v=20261220a"></script>
+  <link rel="stylesheet" href="./css/styles.css?v=20261221a">
+  <script type="module" src="./js/app.js?v=20261221a"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -916,10 +916,11 @@
               <div class="chord-editor-row">
                 <select id="ai-chords-source-select" class="select-input ai-vocal-select" aria-label="Audio-Quelle für AI Akkord-Sync"></select>
                 <select id="ai-chords-effort-select" class="select-input ai-effort-select" aria-label="Reasoning-Genauigkeit">
-                  <option value="low" selected>Sparsam (Low)</option>
-                  <option value="medium">Genauer (Medium)</option>
+                  <option value="medium" selected>Genauer (Medium – Empfohlen)</option>
+                  <option value="low">Sparsam (Low)</option>
                 </select>
               </div>
+              <p id="ai-chords-anchor-info" class="field-help ai-anchor-info" hidden></p>
               <div class="chord-editor-row">
                 <button type="button" id="btn-ai-align-chords" class="btn btn-primary btn-sm">✨ Sheet-Akkorde mit Astra timen</button>
               </div>

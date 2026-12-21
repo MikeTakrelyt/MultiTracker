@@ -1178,3 +1178,520 @@ export function aiLyricsToChordEntries(aiLyrics, duration = 0, offsetSeconds = 0
   }
   return normalizeChords(raw, duration);
 }
+
+const round2 = (n) => Math.round(n * 100) / 100;
+
+function normalizeAnchorText(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function tokenOverlapRatio(a, b) {
+  if (!a || !b) return 0;
+  const setA = new Set(a.split(' ').filter(Boolean));
+  const setB = new Set(b.split(' ').filter(Boolean));
+  if (!setA.size || !setB.size) return 0;
+  let shared = 0;
+  for (const tok of setA) {
+    if (setB.has(tok)) shared += 1;
+  }
+  const union = setA.size + setB.size - shared;
+  const jaccard = union > 0 ? shared / union : 0;
+  const contain = shared / Math.min(setA.size, setB.size);
+  return Math.max(jaccard, contain >= 0.8 && Math.min(setA.size, setB.size) >= 3 ? contain : 0);
+}
+
+function matchesMarkerLabel(sectionNorm, markerNorm) {
+  if (!sectionNorm || !markerNorm) return false;
+  if (sectionNorm === markerNorm) return true;
+  if (sectionNorm.startsWith(markerNorm) || markerNorm.startsWith(sectionNorm)) return true;
+  if (sectionNorm.length >= 4 && markerNorm.includes(sectionNorm)) return true;
+  if (markerNorm.length >= 4 && sectionNorm.includes(markerNorm)) return true;
+  return false;
+}
+
+/**
+ * Builds an inline `[Chord]` cue inside the lyric line so the audio alignment model
+ * knows exactly which word/syllable each chord change lands on.
+ * @param {{ chord: string, lyric?: string, col?: number, nextCol?: number }} item
+ * @returns {{ inlineCue: string, targetPhrase: string }}
+ */
+export function buildInlineChordCue(item) {
+  const chord = String(item?.chord || '').trim();
+  const lyric = String(item?.lyric || '');
+  if (!lyric.trim()) {
+    return { inlineCue: '(instrumental / no vocals)', targetPhrase: '' };
+  }
+  const rawCol = Math.trunc(Number(item?.col) || 0);
+  const c = Math.max(0, Math.min(lyric.length, rawCol));
+  const rawNext = Number(item?.nextCol);
+  const nc = Number.isFinite(rawNext) && rawNext > c
+    ? Math.max(c, Math.min(lyric.length, Math.trunc(rawNext)))
+    : lyric.length;
+
+  const inlineCue = `${lyric.slice(0, c)}[${chord}]${lyric.slice(c)}`.trim().slice(0, 180);
+  const targetPhrase = lyric.slice(c, nc).trim().slice(0, 80);
+  return { inlineCue, targetPhrase };
+}
+
+/**
+ * Computes the plausibility threshold (in seconds) below which two consecutive
+ * chord changes are flagged as unusually rapid for the song's tempo.
+ * @param {number|null|undefined} bpm
+ * @returns {number}
+ */
+export function computeRapidChordThresholdSec(bpm) {
+  const n = Number(bpm);
+  if (Number.isFinite(n) && n > 20 && n < 350) {
+    return round2(Math.max(0.25, (60 / n) * 0.45));
+  }
+  return 0.35;
+}
+
+/**
+ * Plans anchored, segmented chord alignment for OpenAI `gpt-6.3-astra`.
+ * Uses raw `aiLyrics` line timestamps (never visual `aiLyricsOffset`) plus `markers`
+ * and `bpm` to assign `[windowStart, windowEnd]` hints and partition long songs
+ * into ~65–85 s overlapping clips without splitting mid-lyric-line.
+ *
+ * @param {Array<object>} sheetItems
+ * @param {object} [options]
+ * @param {number} [options.duration]
+ * @param {number|null} [options.bpm]
+ * @param {Array<{ time: number, text: string }>} [options.aiLyrics]
+ * @param {Array<{ time: number, label: string }>} [options.markers]
+ * @param {number} [options.targetSegmentSec]
+ * @param {number} [options.maxSegmentSec]
+ * @param {number} [options.padBeforeSec]
+ * @param {number} [options.padAfterSec]
+ */
+export function buildChordAlignmentPlan(
+  sheetItems,
+  {
+    duration = 0,
+    bpm = null,
+    aiLyrics = [],
+    markers = [],
+    targetSegmentSec = 75,
+    maxSegmentSec = 95,
+    padBeforeSec = 6,
+    padAfterSec = 8
+  } = {}
+) {
+  const rawList = Array.isArray(sheetItems) ? sheetItems.slice(0, MAX_CHORDS) : [];
+  const cap = Number.isFinite(Number(duration)) && Number(duration) > 0 ? Number(duration) : 0;
+  const cleanBpm = Number.isFinite(Number(bpm)) && Number(bpm) > 20 && Number(bpm) < 350 ? Number(bpm) : null;
+
+  const sortedAiLyrics = (Array.isArray(aiLyrics) ? aiLyrics : [])
+    .filter((l) => l && Number.isFinite(Number(l.time)) && Number(l.time) >= 0 && String(l.text || '').trim())
+    .map((l) => ({
+      time: Math.max(0, cap > 0 ? Math.min(cap, Number(l.time)) : Number(l.time)),
+      endTime: Number.isFinite(Number(l.endTime)) && Number(l.endTime) > Number(l.time)
+        ? Number(l.endTime)
+        : null,
+      text: String(l.text).trim(),
+      norm: normalizeAnchorText(l.text)
+    }))
+    .filter((l) => Boolean(l.norm))
+    .sort((a, b) => a.time - b.time);
+
+  const sortedMarkers = (Array.isArray(markers) ? markers : [])
+    .filter((m) => m && Number.isFinite(Number(m.time)) && Number(m.time) >= 0 && String(m.label || '').trim())
+    .map((m) => ({
+      time: Math.max(0, cap > 0 ? Math.min(cap, Number(m.time)) : Number(m.time)),
+      label: String(m.label).trim(),
+      norm: normalizeAnchorText(m.label)
+    }))
+    .filter((m) => Boolean(m.norm))
+    .sort((a, b) => a.time - b.time);
+
+  const enrichedItems = rawList
+    .map((it, rawIdx) => {
+      const chord = String(it?.chord || '').trim().slice(0, 24);
+      if (!chord) return null;
+      const lyric = String(it?.lyric || '').slice(0, 160);
+      const section = String(it?.section || '').trim().slice(0, 48);
+      const col = Number.isFinite(Number(it?.col)) ? Math.max(0, Math.trunc(Number(it.col))) : 0;
+      const nextCol = Number.isFinite(Number(it?.nextCol)) ? Math.max(0, Math.trunc(Number(it.nextCol))) : 0;
+      const { inlineCue, targetPhrase } = buildInlineChordCue({ chord, lyric, col, nextCol });
+      return {
+        index: rawIdx,
+        chord,
+        lyric,
+        section,
+        col,
+        nextCol,
+        inlineCue,
+        targetPhrase,
+        anchorTime: null,
+        windowStart: null,
+        windowEnd: null,
+        anchorSource: ''
+      };
+    })
+    .filter(Boolean)
+    .map((it, idx) => ({ ...it, index: idx }));
+
+  if (!enrichedItems.length) {
+    return {
+      mode: 'full',
+      segments: [],
+      stats: {
+        totalItems: 0,
+        matchedLyricLines: 0,
+        totalLyricLines: 0,
+        matchedMarkers: 0,
+        totalMarkers: sortedMarkers.length,
+        hasBpm: Boolean(cleanBpm),
+        bpm: cleanBpm,
+        segmentCount: 0
+      }
+    };
+  }
+
+  // Group consecutive items sharing the same lyric line run (or same instrumental section run).
+  const groups = [];
+  for (const item of enrichedItems) {
+    const lyricKey = item.lyric.trim();
+    const prev = groups[groups.length - 1];
+    const sameLyricRun = prev && lyricKey && prev.lyricKey === lyricKey && prev.section === item.section;
+    const sameInstRun = prev && !lyricKey && !prev.lyricKey && prev.section === item.section;
+    if (sameLyricRun || sameInstRun) {
+      prev.items.push(item);
+    } else {
+      groups.push({
+        groupIndex: groups.length,
+        section: item.section,
+        sectionNorm: normalizeAnchorText(item.section),
+        lyricKey,
+        lyricNorm: normalizeAnchorText(lyricKey),
+        isLyric: Boolean(lyricKey),
+        items: [item],
+        matchedAiIdx: -1,
+        matchedMarkerIdx: -1,
+        lineStart: null,
+        lineEnd: null,
+        anchorSource: ''
+      });
+    }
+  }
+
+  const totalLyricLines = groups.filter((g) => g.isLyric).length;
+
+  // Step A: Monotonic matching of lyric line-groups against raw AI-Lyrics timestamps.
+  let aiCursor = 0;
+  let matchedLyricLines = 0;
+  if (sortedAiLyrics.length > 0) {
+    for (const grp of groups) {
+      if (!grp.isLyric || !grp.lyricNorm) continue;
+      const limit = Math.min(sortedAiLyrics.length, aiCursor + 12);
+      let bestIdx = -1;
+      let bestScore = 0;
+
+      for (let j = aiCursor; j < limit; j += 1) {
+        const cand = sortedAiLyrics[j].norm;
+        if (!cand) continue;
+        let score = 0;
+        if (cand === grp.lyricNorm) {
+          score = 1.0;
+        } else if (
+          Math.min(cand.length, grp.lyricNorm.length) >= 8 &&
+          (cand.includes(grp.lyricNorm) || grp.lyricNorm.includes(cand))
+        ) {
+          score = 0.9;
+        } else {
+          const ov = tokenOverlapRatio(cand, grp.lyricNorm);
+          if (ov >= 0.65) score = ov;
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          bestIdx = j;
+          if (score === 1.0) break;
+        }
+      }
+
+      if (bestIdx !== -1) {
+        grp.matchedAiIdx = bestIdx;
+        grp.lineStart = sortedAiLyrics[bestIdx].time;
+        grp.anchorSource = 'ai-lyrics';
+        aiCursor = bestIdx + 1;
+        matchedLyricLines += 1;
+      }
+    }
+  }
+
+  // Step B: Monotonic matching of section starts against Song Markers.
+  let markerCursor = 0;
+  let matchedMarkers = 0;
+  let lastSeenSection = '';
+  const matchedMarkerSet = new Set();
+  if (sortedMarkers.length > 0) {
+    for (const grp of groups) {
+      const isSectionStart = grp.sectionNorm && grp.sectionNorm !== lastSeenSection;
+      if (isSectionStart) lastSeenSection = grp.sectionNorm;
+      if (!isSectionStart) continue;
+
+      const limit = Math.min(sortedMarkers.length, markerCursor + 6);
+      let foundIdx = -1;
+      for (let m = markerCursor; m < limit; m += 1) {
+        if (matchesMarkerLabel(grp.sectionNorm, sortedMarkers[m].norm)) {
+          foundIdx = m;
+          break;
+        }
+      }
+      if (foundIdx !== -1) {
+        grp.matchedMarkerIdx = foundIdx;
+        markerCursor = foundIdx + 1;
+        matchedMarkers += 1;
+        matchedMarkerSet.add(foundIdx);
+        if (grp.lineStart === null) {
+          grp.lineStart = sortedMarkers[foundIdx].time;
+          grp.anchorSource = 'marker';
+        }
+      }
+    }
+  }
+
+  // Assign lineEnd & item-level windows/anchorTimes for directly anchored groups.
+  const effectiveCap = cap > 0
+    ? cap
+    : Math.max(
+        sortedAiLyrics.length ? sortedAiLyrics[sortedAiLyrics.length - 1].time + 6 : 0,
+        sortedMarkers.length ? sortedMarkers[sortedMarkers.length - 1].time + 15 : 0
+      );
+
+  for (let g = 0; g < groups.length; g += 1) {
+    const grp = groups[g];
+    if (grp.lineStart === null) continue;
+
+    let nextAnchorStart = null;
+    for (let k = g + 1; k < groups.length; k += 1) {
+      if (groups[k].lineStart !== null) {
+        nextAnchorStart = groups[k].lineStart;
+        break;
+      }
+    }
+
+    let estEnd = null;
+    if (grp.anchorSource === 'ai-lyrics' && grp.matchedAiIdx >= 0) {
+      const nextAi = sortedAiLyrics[grp.matchedAiIdx + 1];
+      const ownEnd = sortedAiLyrics[grp.matchedAiIdx].endTime;
+      const candidates = [];
+      if (nextAnchorStart !== null && nextAnchorStart > grp.lineStart + 0.3) candidates.push(nextAnchorStart);
+      if (nextAi && nextAi.time > grp.lineStart + 0.3) candidates.push(nextAi.time);
+      if (ownEnd && ownEnd > grp.lineStart + 0.3) candidates.push(ownEnd);
+      estEnd = candidates.length ? Math.min(...candidates) : grp.lineStart + 6;
+    } else if (grp.anchorSource === 'marker' && grp.matchedMarkerIdx >= 0) {
+      const nextMarker = sortedMarkers[grp.matchedMarkerIdx + 1];
+      if (nextAnchorStart !== null && nextAnchorStart > grp.lineStart + 0.5) {
+        estEnd = nextAnchorStart;
+      } else if (nextMarker && nextMarker.time > grp.lineStart + 0.5) {
+        estEnd = nextMarker.time;
+      } else {
+        estEnd = effectiveCap > grp.lineStart ? effectiveCap : grp.lineStart + 12;
+      }
+    } else {
+      estEnd = nextAnchorStart !== null ? nextAnchorStart : grp.lineStart + 6;
+    }
+
+    if (effectiveCap > 0) {
+      estEnd = Math.min(effectiveCap, Math.max(grp.lineStart + 0.5, estEnd));
+    } else {
+      estEnd = Math.max(grp.lineStart + 0.5, estEnd);
+    }
+    grp.lineEnd = round2(estEnd);
+
+    const span = Math.max(0.2, grp.lineEnd - grp.lineStart);
+    const lineLen = Math.max(1, grp.lyricKey.length);
+    for (let k = 0; k < grp.items.length; k += 1) {
+      const it = grp.items[k];
+      const ratio = grp.isLyric
+        ? Math.max(0, Math.min(1, it.col / lineLen))
+        : (grp.items.length > 1 ? k / grp.items.length : 0);
+      it.anchorTime = round2(Math.max(grp.lineStart, Math.min(grp.lineEnd, grp.lineStart + span * ratio)));
+      it.windowStart = round2(Math.max(0, grp.lineStart - 1.5));
+      it.windowEnd = round2(effectiveCap > 0 ? Math.min(effectiveCap, grp.lineEnd + 1.2) : grp.lineEnd + 1.2);
+      it.anchorSource = grp.anchorSource;
+    }
+  }
+
+  // Interpolate unmatched items between nearest anchored neighbors.
+  let anchoredCount = 0;
+  for (let i = 0; i < enrichedItems.length; i += 1) {
+    if (enrichedItems[i].anchorTime !== null) anchoredCount += 1;
+  }
+
+  if (anchoredCount > 0) {
+    let i = 0;
+    while (i < enrichedItems.length) {
+      if (enrichedItems[i].anchorTime !== null) {
+        i += 1;
+        continue;
+      }
+      const runStart = i;
+      while (i < enrichedItems.length && enrichedItems[i].anchorTime === null) i += 1;
+      const runEnd = i - 1;
+      const prevAnchor = runStart > 0 ? enrichedItems[runStart - 1].anchorTime : null;
+      const nextAnchor = i < enrichedItems.length ? enrichedItems[i].anchorTime : null;
+
+      const boundStart = prevAnchor !== null ? prevAnchor : 0;
+      const boundEnd = nextAnchor !== null ? nextAnchor : (effectiveCap > boundStart ? effectiveCap : boundStart + 10);
+      const safeSpan = Math.max(0.5, boundEnd - boundStart);
+      const count = runEnd - runStart + 1;
+      const winStart = round2(Math.max(0, boundStart - (prevAnchor !== null ? 1.0 : 0)));
+      const winEnd = round2(effectiveCap > 0 ? Math.min(effectiveCap, boundEnd + 1.0) : boundEnd + 1.0);
+
+      for (let k = 0; k < count; k += 1) {
+        const it = enrichedItems[runStart + k];
+        const frac = prevAnchor === null && nextAnchor !== null
+          ? k / Math.max(1, count)
+          : (k + 0.5) / count;
+        it.anchorTime = round2(boundStart + safeSpan * frac);
+        it.windowStart = winStart;
+        it.windowEnd = winEnd;
+        it.anchorSource = 'interpolated';
+      }
+    }
+  }
+
+  // Decide segmented vs full mode.
+  const validAnchorTimes = enrichedItems.map((x) => x.anchorTime).filter((t) => Number.isFinite(t));
+  const anchorSpan = validAnchorTimes.length >= 2
+    ? Math.max(...validAnchorTimes) - Math.min(...validAnchorTimes)
+    : 0;
+  const canSegment =
+    effectiveCap > 105 &&
+    (matchedLyricLines >= 4 || matchedMarkers >= 2) &&
+    validAnchorTimes.length >= Math.ceil(enrichedItems.length * 0.5) &&
+    anchorSpan > 90;
+
+  let segments = [];
+  if (!canSegment) {
+    segments = [
+      {
+        segmentIndex: 0,
+        segmentCount: 1,
+        clipStart: 0,
+        clipEnd: round2(effectiveCap),
+        items: enrichedItems,
+        prevChord: '',
+        nextChord: ''
+      }
+    ];
+  } else {
+    // Partition by line/section groups so we never split mid-lyric-line.
+    const rawSegs = [];
+    let currentGroups = [];
+    let currentItemsCount = 0;
+    let segStartAnchor = null;
+
+    const getGroupTimes = (grp) => {
+      const times = grp.items.map((x) => x.anchorTime).filter((t) => Number.isFinite(t));
+      if (!times.length) return null;
+      return { start: Math.min(...times), end: Math.max(...times) };
+    };
+
+    for (let g = 0; g < groups.length; g += 1) {
+      const grp = groups[g];
+      const gt = getGroupTimes(grp);
+      if (segStartAnchor === null && gt) segStartAnchor = gt.start;
+
+      const prevGrp = currentGroups[currentGroups.length - 1];
+      const isSectionBoundary = prevGrp && grp.section && grp.section !== prevGrp.section;
+      const segDurSoFar = gt && segStartAnchor !== null ? gt.end - segStartAnchor : 0;
+
+      const shouldSplitBefore =
+        currentItemsCount >= 4 &&
+        gt !== null &&
+        segStartAnchor !== null &&
+        ((isSectionBoundary && segDurSoFar >= Math.max(40, targetSegmentSec - 15)) ||
+          segDurSoFar >= maxSegmentSec);
+
+      if (shouldSplitBefore) {
+        rawSegs.push(currentGroups);
+        currentGroups = [grp];
+        currentItemsCount = grp.items.length;
+        segStartAnchor = gt.start;
+        continue;
+      }
+
+      currentGroups.push(grp);
+      currentItemsCount += grp.items.length;
+
+      const segEndNow = gt ? gt.end : segStartAnchor || 0;
+      if (
+        currentItemsCount >= 4 &&
+        segStartAnchor !== null &&
+        segEndNow - segStartAnchor >= targetSegmentSec
+      ) {
+        const nextGrp = groups[g + 1];
+        const nextIsSectionBoundary = nextGrp && nextGrp.section && nextGrp.section !== grp.section;
+        if (nextIsSectionBoundary || !nextGrp || segEndNow - segStartAnchor >= targetSegmentSec + 10) {
+          rawSegs.push(currentGroups);
+          currentGroups = [];
+          currentItemsCount = 0;
+          segStartAnchor = null;
+        }
+      }
+    }
+
+    if (currentGroups.length) {
+      rawSegs.push(currentGroups);
+    }
+
+    // Merge tiny tail segment (< 20 s or < 4 items) into previous segment.
+    if (rawSegs.length >= 2) {
+      const lastGroups = rawSegs[rawSegs.length - 1];
+      const lastItems = lastGroups.flatMap((gr) => gr.items);
+      const lastTimes = lastItems.map((x) => x.anchorTime).filter((t) => Number.isFinite(t));
+      const lastSpan = lastTimes.length >= 2 ? Math.max(...lastTimes) - Math.min(...lastTimes) : 0;
+      if (lastItems.length < 4 || lastSpan < 20) {
+        rawSegs[rawSegs.length - 2].push(...lastGroups);
+        rawSegs.pop();
+      }
+    }
+
+    const segItemsList = rawSegs.map((grps) => grps.flatMap((gr) => gr.items));
+    segments = segItemsList.map((items, sIdx) => {
+      const times = items.map((x) => x.anchorTime).filter((t) => Number.isFinite(t));
+      const minAnchor = times.length ? Math.min(...times) : 0;
+      const maxAnchor = times.length ? Math.max(...times) : effectiveCap;
+      const isFirst = sIdx === 0;
+      const isLast = sIdx === segItemsList.length - 1;
+      const clipStart = isFirst ? 0 : Math.max(0, round2(minAnchor - padBeforeSec));
+      let clipEnd = isLast ? round2(effectiveCap) : Math.min(effectiveCap, round2(maxAnchor + padAfterSec));
+      if (effectiveCap > 0 && clipEnd <= clipStart + 5) {
+        clipEnd = Math.min(effectiveCap, round2(clipStart + 10));
+      }
+      const prevSeg = sIdx > 0 ? segItemsList[sIdx - 1] : null;
+      const nextSeg = sIdx < segItemsList.length - 1 ? segItemsList[sIdx + 1] : null;
+      return {
+        segmentIndex: sIdx,
+        segmentCount: segItemsList.length,
+        clipStart,
+        clipEnd,
+        items,
+        prevChord: prevSeg?.length ? prevSeg[prevSeg.length - 1].chord : '',
+        nextChord: nextSeg?.length ? nextSeg[0].chord : ''
+      };
+    });
+  }
+
+  return {
+    mode: segments.length > 1 ? 'segmented' : 'full',
+    segments,
+    stats: {
+      totalItems: enrichedItems.length,
+      matchedLyricLines,
+      totalLyricLines,
+      matchedMarkers,
+      totalMarkers: sortedMarkers.length,
+      hasBpm: Boolean(cleanBpm),
+      bpm: cleanBpm,
+      segmentCount: segments.length
+    }
+  };
+}

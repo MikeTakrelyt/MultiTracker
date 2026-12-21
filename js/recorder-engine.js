@@ -396,18 +396,47 @@ export function encodePcmToMp3Blob(channelData, sampleRate, options = {}) {
   return new Blob([encodePcmToMp3Bytes(channelData, sampleRate, options)], { type: 'audio/mpeg' });
 }
 
+const HARMONIC_CLICK_REGEX = /\b(click|klick|metronom|cue|count)\b/i;
+const HARMONIC_DRUM_REGEX =
+  /\b(drum|drums|schlagzeug|perc|percussion|kick|bd|bassdrum|snare|sd|hihat|hi-hat|hh|tom|toms|cymbal|overhead|oh|room|clap|shaker|tambourine|loop|sfx|fx|crowd|applause)\b/i;
+const HARMONIC_VOCAL_REGEX =
+  /\b(voc|vox|vocal|vocals|gesang|stimme|hauptstimme|lead\s*vox|backing\s*vox|bgv|choir|chor|sing|singer)\b/i;
+
 /**
- * Downmixes all non-click AudioEngine tracks into a compact mono MP3 Blob (default 22.05 kHz @ 64 kbps)
- * suitable for fast AI harmony/chord analysis uploads.
- * @param {Array<{ isClick?: boolean, offsetMs?: number, buffer: AudioBuffer | { sampleRate: number, length: number, numberOfChannels: number, getChannelData: (ch: number) => Float32Array } }>} tracks
+ * Returns a mixing weight for harmonic chord analysis:
+ * attenuates drums/percussion/SFX so bass, guitar, keys, and vocals stand out clearly.
+ * @param {string} trackName
+ * @returns {number}
+ */
+export function getHarmonicFocusTrackGain(trackName) {
+  const clean = String(trackName || '')
+    .replace(/[_\-.]+/g, ' ')
+    .trim();
+  if (!clean) return 1.0;
+  if (HARMONIC_CLICK_REGEX.test(clean)) return 0;
+  if (HARMONIC_DRUM_REGEX.test(clean)) return 0.25;
+  if (HARMONIC_VOCAL_REGEX.test(clean)) return 0.75;
+  return 1.0;
+}
+
+/**
+ * Downmixes non-click AudioEngine tracks (or a selected slice) into a mono MP3 Blob
+ * suitable for high-accuracy AI harmony/chord analysis uploads.
+ * @param {Array<{ name?: string, isClick?: boolean, offsetMs?: number, buffer: AudioBuffer | { sampleRate: number, length: number, numberOfChannels: number, getChannelData: (ch: number) => Float32Array } }>} tracks
  * @param {number} duration
- * @param {{ targetSampleRate?: number, kbps?: number }} [options]
+ * @param {{ targetSampleRate?: number, kbps?: number, startSec?: number, endSec?: number|null, harmonicFocus?: boolean }} [options]
  * @returns {Blob}
  */
 export function renderBackingDownmixMp3Blob(
   tracks,
   duration = 0,
-  { targetSampleRate = 22050, kbps = 64 } = {}
+  {
+    targetSampleRate = 44100,
+    kbps = 96,
+    startSec = 0,
+    endSec = null,
+    harmonicFocus = true
+  } = {}
 ) {
   const valid = (Array.isArray(tracks) ? tracks : []).filter(
     (t) => t && t.buffer && t.buffer.length > 0 && typeof t.buffer.getChannelData === 'function'
@@ -418,16 +447,31 @@ export function renderBackingDownmixMp3Blob(
     throw new Error('Keine Audio-Spuren für den Backing-Mix vorhanden.');
   }
 
+  let gains = usable.map((t) => (harmonicFocus ? getHarmonicFocusTrackGain(t.name) : 1.0));
+  if (harmonicFocus && gains.every((g) => g <= 0.25)) {
+    gains = usable.map(() => 1.0);
+  }
+
   const maxTrackDur = usable.reduce((max, t) => {
     const sr = Number(t.buffer.sampleRate) || 48000;
     return Math.max(max, t.buffer.length / sr);
   }, 0);
-  const dur = Math.max(0.5, Number(duration) || maxTrackDur || 1);
-  const outSr = Math.max(8000, Math.round(Number(targetSampleRate) || 22050));
-  const outLen = Math.max(1, Math.ceil(dur * outSr));
+  const totalDur = Math.max(0.5, Number(duration) || maxTrackDur || 1);
+  const safeStart = Math.max(0, Math.min(totalDur - 0.25, Number(startSec) || 0));
+  const safeEnd =
+    endSec !== null && Number.isFinite(Number(endSec)) && Number(endSec) > safeStart + 0.25
+      ? Math.min(totalDur, Number(endSec))
+      : totalDur;
+  const clipDur = Math.max(0.25, safeEnd - safeStart);
+
+  const outSr = Math.max(8000, Math.round(Number(targetSampleRate) || 44100));
+  const outLen = Math.max(1, Math.ceil(clipDur * outSr));
   const mono = new Float32Array(outLen);
 
-  for (const track of usable) {
+  for (let tIdx = 0; tIdx < usable.length; tIdx += 1) {
+    const gain = gains[tIdx];
+    if (gain <= 0) continue;
+    const track = usable[tIdx];
     const buf = track.buffer;
     const srcSr = Number(buf.sampleRate) || outSr;
     const srcLen = buf.length;
@@ -437,13 +481,14 @@ export function renderBackingDownmixMp3Blob(
     const offsetSec = (Number(track.offsetMs) || 0) / 1000;
 
     for (let i = 0; i < outLen; i += 1) {
-      const srcPos = (i / outSr - offsetSec) * srcSr;
+      const songTime = safeStart + i / outSr;
+      const srcPos = (songTime - offsetSec) * srcSr;
       if (srcPos < 0 || srcPos >= srcLen - 1) continue;
       const idx = Math.floor(srcPos);
       const frac = srcPos - idx;
       const s0 = ch1 ? 0.5 * (ch0[idx] + ch1[idx]) : ch0[idx];
       const s1 = ch1 ? 0.5 * (ch0[idx + 1] + ch1[idx + 1]) : ch0[idx + 1];
-      mono[i] += s0 + (s1 - s0) * frac;
+      mono[i] += (s0 + (s1 - s0) * frac) * gain;
     }
   }
 

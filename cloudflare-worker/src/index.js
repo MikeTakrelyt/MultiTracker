@@ -632,8 +632,151 @@ export function estimateAstraCostUsd(usage) {
   };
 }
 
-export function normalizeAlignedChordTimestamps(rawPairs, sourceItems, maxDuration = Infinity) {
+function computeMinChordSpacingSec(bpm) {
+  const n = Number(bpm);
+  if (Number.isFinite(n) && n > 20 && n < 350) {
+    return Math.round(Math.max(0.25, (60 / n) * 0.45) * 100) / 100;
+  }
+  return 0.35;
+}
+
+export function analyzeAlignedChordQuality(aligned, bpm = null) {
+  const list = Array.isArray(aligned) ? aligned : [];
+  const minSpacingSec = computeMinChordSpacingSec(bpm);
+  const rapidIndices = [];
+  for (let i = 1; i < list.length; i += 1) {
+    const gap = Number(list[i].time) - Number(list[i - 1].time);
+    if (gap < minSpacingSec) {
+      rapidIndices.push(list[i].index);
+    }
+  }
+  return {
+    rapidCount: rapidIndices.length,
+    rapidIndices,
+    minSpacingSec
+  };
+}
+
+export function buildAstraChordPrompt(normalizedItems, meta = {}) {
+  const duration = Number(meta.duration);
+  const hasDuration = Number.isFinite(duration) && duration > 0;
+  const clipStart = Number.isFinite(Number(meta.clipStart)) && Number(meta.clipStart) > 0
+    ? Number(meta.clipStart)
+    : 0;
+  const rawClipDur = Number(meta.clipDuration);
+  const clipDuration = Number.isFinite(rawClipDur) && rawClipDur > 0
+    ? rawClipDur
+    : (hasDuration ? Math.max(0.5, duration - clipStart) : 0);
+  const segmentIndex = Number.isInteger(Number(meta.segmentIndex)) ? Math.max(0, Number(meta.segmentIndex)) : 0;
+  const segmentCount = Number.isInteger(Number(meta.segmentCount)) ? Math.max(1, Number(meta.segmentCount)) : 1;
+  const isSegmented = clipStart > 0 || segmentCount > 1;
+
+  const bpm = Number.isFinite(Number(meta.bpm)) && Number(meta.bpm) > 20 && Number(meta.bpm) < 350
+    ? Number(meta.bpm)
+    : null;
+  const prevChord = String(meta.prevChord || '').trim().slice(0, 24);
+  const nextChord = String(meta.nextChord || '').trim().slice(0, 24);
+  const prevChordTime = Number.isFinite(Number(meta.prevChordTime)) && Number(meta.prevChordTime) >= 0
+    ? Number(meta.prevChordTime)
+    : null;
+
+  const lines = [
+    'You are a precision sheet-guided chord alignment assistant for a live band rehearsal player.'
+  ];
+
+  if (isSegmented) {
+    const fullEnd = clipDuration > 0 ? clipStart + clipDuration : null;
+    lines.push(
+      `This audio clip is Segment ${segmentIndex + 1} of ${segmentCount}` +
+      `${clipDuration > 0 ? ` (clip length: ${clipDuration.toFixed(1)}s` : ''}` +
+      `${fullEnd !== null ? `, covering full-song time ${clipStart.toFixed(1)}s–${fullEnd.toFixed(1)}s)` : clipDuration > 0 ? ')' : ''}.`
+    );
+    lines.push(
+      `CRITICAL: Output every timeSeconds RELATIVE to the START OF THIS AUDIO CLIP (0.0${clipDuration > 0 ? ` to ${clipDuration.toFixed(1)}` : ''}), NOT full-song time!`
+    );
+    if (prevChord) {
+      const prevHint = prevChordTime !== null && prevChordTime >= clipStart
+        ? ` (landed around ${(prevChordTime - clipStart).toFixed(1)}s in this clip — start the new chords AFTER it)`
+        : '';
+      lines.push(`Boundary context: Previous chord right before this segment was ${prevChord}${prevHint}.`);
+    }
+    if (nextChord) {
+      lines.push(`Boundary context: Next chord after this segment ends will be ${nextChord}.`);
+    }
+  } else {
+    lines.push(
+      `Listen carefully to this music recording${hasDuration ? ` (total duration ~${duration.toFixed(1)}s)` : ''}.`
+    );
+  }
+
+  if (bpm) {
+    const beatSec = 60 / bpm;
+    const barSec = 240 / bpm;
+    const minSpacing = computeMinChordSpacingSec(bpm);
+    lines.push(
+      `Song tempo: ${bpm.toFixed(1)} BPM (1 beat = ${beatSec.toFixed(2)}s, 1 4/4 bar = ${barSec.toFixed(2)}s). Chord changes normally fall on beats or bars; NEVER bunch consecutive chords faster than ~${minSpacing.toFixed(2)}s unless the audio genuinely plays a rapid passing chord.`
+    );
+  }
+
+  const rawMarkers = Array.isArray(meta.markers) ? meta.markers : [];
+  const relevantMarkers = rawMarkers
+    .filter((m) => m && Number.isFinite(Number(m.time)) && String(m.label || '').trim())
+    .filter((m) => {
+      if (!isSegmented || clipDuration <= 0) return true;
+      return m.time >= clipStart - 2 && m.time <= clipStart + clipDuration + 2;
+    })
+    .slice(0, 20);
+  if (relevantMarkers.length) {
+    const markerText = relevantMarkers
+      .map((m) => {
+        const rel = Math.max(0, Number(m.time) - clipStart);
+        return `${String(m.label).trim()} @ ${rel.toFixed(1)}s`;
+      })
+      .join(', ');
+    lines.push(`Known section markers (clip-relative): ${markerText}`);
+  }
+
+  const numberedChords = normalizedItems
+    .map((item) => {
+      const sec = item.section ? `[${item.section}] ` : '';
+      let winHint = '';
+      if (Number.isFinite(item.windowStart) && Number.isFinite(item.windowEnd)) {
+        const relStart = Math.max(0, item.windowStart - clipStart);
+        const relEndRaw = Math.max(relStart + 0.5, item.windowEnd - clipStart);
+        const relEnd = clipDuration > 0 ? Math.min(clipDuration, relEndRaw) : relEndRaw;
+        winHint = ` [~${relStart.toFixed(1)}s–${relEnd.toFixed(1)}s]`;
+      }
+      const cueText = item.inlineCue || item.lyric || '';
+      const cuePart = cueText ? ` | cue: "${cueText.slice(0, 120)}"` : '';
+      const phrasePart = item.targetPhrase ? ` | sung: "${item.targetPhrase.slice(0, 60)}"` : '';
+      return `${item.index}: ${sec}${item.chord}${winHint}${cuePart}${phrasePart}`;
+    })
+    .join('\n');
+
+  lines.push(
+    '',
+    'For each numbered index below, find the exact timestamp in decimal seconds (timeSeconds, e.g. 14.3) when that chord change is played in this audio clip.',
+    'Rules:',
+    '1. Listen to BOTH the harmonic accompaniment (bass/guitar/keys) AND the vocal lyric words marked [Chord]. Align to the exact musical onset of the chord change.',
+    `2. Return timeSeconds strictly in chronological order${clipDuration > 0 ? ` within [0.0, ${clipDuration.toFixed(1)}]` : ''}, relative to the start of the uploaded audio clip.`,
+    '3. Never rush or compress consecutive chords together; respect the tempo, lyric phrasing, and approximate time windows.',
+    '4. Return one entry for every numbered index; do NOT skip repeats and do NOT invent extra chords. Only use -1 if a chord genuinely never occurs in this audio clip.',
+    '',
+    'Chord sheet entries:',
+    numberedChords
+  );
+
+  return lines.join('\n');
+}
+
+export function normalizeAlignedChordTimestamps(
+  rawPairs,
+  sourceItems,
+  maxDuration = Infinity,
+  { clipStart = 0 } = {}
+) {
   const cap = Number.isFinite(maxDuration) && maxDuration > 0 ? maxDuration : Infinity;
+  const offsetSec = Number.isFinite(Number(clipStart)) && Number(clipStart) > 0 ? Number(clipStart) : 0;
   const srcList = Array.isArray(sourceItems) ? sourceItems : [];
   const aligned = [];
   const seenIdx = new Set();
@@ -647,7 +790,8 @@ export function normalizeAlignedChordTimestamps(rawPairs, sourceItems, maxDurati
 
     seenIdx.add(idx);
     const src = srcList[idx];
-    const clamped = Math.round(Math.max(0, Math.min(cap, timeSec)) * 100) / 100;
+    const globalTime = offsetSec + timeSec;
+    const clamped = Math.round(Math.max(0, Math.min(cap, globalTime)) * 100) / 100;
     aligned.push({
       index: idx,
       time: clamped,
@@ -745,13 +889,23 @@ async function handleAlignChordsWithOpenAi(request, env) {
     const it = rawItems[i];
     const chord = String(it?.chord ?? '').trim().slice(0, 24);
     if (!chord) continue;
+    const rawWinStart = Number(it?.windowStart);
+    const rawWinEnd = Number(it?.windowEnd);
     normalizedItems.push({
       index: normalizedItems.length,
       chord,
       lyric: String(it?.lyric ?? '').trim().slice(0, 160),
       section: String(it?.section ?? '').trim().slice(0, 48),
       col: Number.isFinite(Number(it?.col)) ? Math.max(0, Math.trunc(Number(it.col))) : 0,
-      nextCol: Number.isFinite(Number(it?.nextCol)) ? Math.max(0, Math.trunc(Number(it.nextCol))) : 0
+      nextCol: Number.isFinite(Number(it?.nextCol)) ? Math.max(0, Math.trunc(Number(it.nextCol))) : 0,
+      inlineCue: String(it?.inlineCue ?? '').trim().slice(0, 180),
+      targetPhrase: String(it?.targetPhrase ?? '').trim().slice(0, 80),
+      windowStart: it?.windowStart !== null && it?.windowStart !== undefined && Number.isFinite(rawWinStart) && rawWinStart >= 0
+        ? rawWinStart
+        : null,
+      windowEnd: it?.windowEnd !== null && it?.windowEnd !== undefined && Number.isFinite(rawWinEnd) && rawWinEnd >= 0
+        ? rawWinEnd
+        : null
     });
   }
   if (!normalizedItems.length) {
@@ -761,6 +915,30 @@ async function handleAlignChordsWithOpenAi(request, env) {
   const effort = rawPayload?.effort === 'medium' ? 'medium' : 'low';
   const duration = Number(rawPayload?.duration);
   const hasDuration = Number.isFinite(duration) && duration > 0;
+  const clipStart = Number.isFinite(Number(rawPayload?.clipStart)) && Number(rawPayload?.clipStart) > 0
+    ? Number(rawPayload.clipStart)
+    : 0;
+  const rawClipDur = Number(rawPayload?.clipDuration);
+  const clipDuration = Number.isFinite(rawClipDur) && rawClipDur > 0
+    ? rawClipDur
+    : (hasDuration ? Math.max(0.5, duration - clipStart) : 0);
+  const bpm = Number.isFinite(Number(rawPayload?.bpm)) && Number(rawPayload?.bpm) > 20 && Number(rawPayload?.bpm) < 350
+    ? Number(rawPayload.bpm)
+    : null;
+  const markers = (Array.isArray(rawPayload?.markers) ? rawPayload.markers : [])
+    .filter((m) => m && Number.isFinite(Number(m.time)) && Number(m.time) >= 0 && String(m.label || '').trim())
+    .slice(0, 40)
+    .map((m) => ({
+      time: Number(m.time),
+      label: String(m.label).trim().slice(0, 48)
+    }));
+  const segmentIndex = Number.isInteger(Number(rawPayload?.segmentIndex)) ? Math.max(0, Number(rawPayload.segmentIndex)) : 0;
+  const segmentCount = Number.isInteger(Number(rawPayload?.segmentCount)) ? Math.max(1, Number(rawPayload.segmentCount)) : 1;
+  const prevChord = String(rawPayload?.prevChord ?? '').trim().slice(0, 24);
+  const nextChord = String(rawPayload?.nextChord ?? '').trim().slice(0, 24);
+  const prevChordTime = rawPayload?.prevChordTime !== null && rawPayload?.prevChordTime !== undefined && Number.isFinite(Number(rawPayload?.prevChordTime)) && Number(rawPayload?.prevChordTime) >= 0
+    ? Number(rawPayload.prevChordTime)
+    : null;
 
   let uploadedFileId = null;
   try {
@@ -781,28 +959,18 @@ async function handleAlignChordsWithOpenAi(request, env) {
     }
     uploadedFileId = fileJson.id;
 
-    const numberedChords = normalizedItems
-      .map((item) => {
-        const sec = item.section ? `[${item.section}] ` : '';
-        const lyr = item.lyric ? ` | "${item.lyric.slice(0, 64)}"` : '';
-        return `${item.index}: ${sec}${item.chord}${lyr}`;
-      })
-      .join('\n');
-
-    const prompt = [
-      'You are a sheet-guided chord alignment assistant for a live band rehearsal player.',
-      `Listen carefully to this music recording${hasDuration ? ` (total duration ~${duration.toFixed(1)}s)` : ''}.`,
-      'Below is the ordered list of expected chord changes from the band\'s chord sheet (with optional section and lyric context).',
-      'For each numbered index, find the exact timestamp in decimal seconds (timeSeconds, e.g. 24.3) when that chord change is played in the audio.',
-      'Rules:',
-      '1. Follow strict chronological order from start to finish of the recording.',
-      '2. Do NOT skip repeated chords/sections: return an entry for every numbered index.',
-      '3. Do NOT invent extra chords outside this list.',
-      '4. Only if a numbered chord is genuinely never played anywhere in the recording, set timeSeconds to -1.',
-      '',
-      'Chord sheet entries:',
-      numberedChords
-    ].join('\n');
+    const prompt = buildAstraChordPrompt(normalizedItems, {
+      duration: hasDuration ? duration : 0,
+      clipStart,
+      clipDuration,
+      bpm,
+      markers,
+      segmentIndex,
+      segmentCount,
+      prevChord,
+      nextChord,
+      prevChordTime
+    });
 
     const respBody = {
       model: OPENAI_CHORD_MODEL,
@@ -856,7 +1024,7 @@ async function handleAlignChordsWithOpenAi(request, env) {
     const aiJson = await aiRes.json().catch(() => null);
     if (!aiRes.ok) {
       const msg = aiJson?.error?.message || `OpenAI API Fehler (HTTP ${aiRes.status})`;
-      console.log(JSON.stringify({ event: 'openai_align_chords_error', status: aiRes.status, stemKey, msg }));
+      console.log(JSON.stringify({ event: 'openai_align_chords_error', status: aiRes.status, stemKey, segmentIndex, msg }));
       return jsonResponse({ error: msg }, aiRes.status >= 400 && aiRes.status < 500 ? aiRes.status : 502, request, env);
     }
 
@@ -865,15 +1033,17 @@ async function handleAlignChordsWithOpenAi(request, env) {
     try {
       parsed = JSON.parse(outputText);
     } catch {
-      console.log(JSON.stringify({ event: 'openai_align_chords_parse_error', stemKey }));
+      console.log(JSON.stringify({ event: 'openai_align_chords_parse_error', stemKey, segmentIndex }));
       return jsonResponse({ error: 'OpenAI-Antwort konnte nicht als JSON geparst werden.' }, 502, request, env);
     }
 
     const aligned = normalizeAlignedChordTimestamps(
       parsed?.chords,
       normalizedItems,
-      hasDuration ? duration : Infinity
+      hasDuration ? duration : Infinity,
+      { clipStart }
     );
+    const quality = analyzeAlignedChordQuality(aligned, bpm);
     const usage = estimateAstraCostUsd(aiJson?.usage);
 
     console.log(JSON.stringify({
@@ -881,8 +1051,12 @@ async function handleAlignChordsWithOpenAi(request, env) {
       model: OPENAI_CHORD_MODEL,
       effort,
       source: stemKey || 'backing-mix',
+      segment: `${segmentIndex + 1}/${segmentCount}`,
+      clipStart,
+      bpm,
       inputChords: normalizedItems.length,
       matchedChords: aligned.length,
+      rapidCount: quality.rapidCount,
       estimatedCostUsd: usage.estimatedCostUsd
     }));
 
@@ -893,7 +1067,11 @@ async function handleAlignChordsWithOpenAi(request, env) {
         chords: aligned,
         matchedCount: aligned.length,
         totalInput: normalizedItems.length,
-        usage
+        usage,
+        quality,
+        clipStart,
+        segmentIndex,
+        segmentCount
       },
       200,
       request,
